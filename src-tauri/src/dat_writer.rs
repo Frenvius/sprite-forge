@@ -1550,9 +1550,7 @@ pub fn write_dat_file(
     append_category(&mut out, &effects_bytes, effects_min_id, effects_max_id, &empty_plain);
     append_category(&mut out, &missiles_bytes, missiles_min_id, missiles_max_id, &empty_plain);
 
-    std::fs::write(path, &out).map_err(|e| format!("Failed to write file: {}", e))?;
-
-    Ok(())
+    crate::file_store::replace_file(path, |file| file.write_all(&out).map_err(|e| format!("Failed to write file: {}", e)))
 }
 
 fn append_category(out: &mut Vec<u8>, map: &HashMap<u32, Vec<u8>>, min_id: u16, max_id: u16, empty: &[u8]) {
@@ -2028,7 +2026,7 @@ pub fn write_thing_neutral(buf: &mut Vec<u8>, t: &ThingType) {
     }
 }
 
-fn read_things(r: &mut Reader, category: &str) -> Result<Vec<ThingType>, String> {
+pub fn read_things(r: &mut Reader, category: &str) -> Result<Vec<ThingType>, String> {
     let n = r.u32()? as usize;
     r.need(n)?;
     let mut v = Vec::with_capacity(n);

@@ -27,7 +27,7 @@ interface Props {
 const DEFAULT_VERSION = CLIENT_VERSIONS[CLIENT_VERSIONS.length - 1];
 
 export const NewAssetDialog = ({ open, onConfirm, onOpenChange }: Props) => {
-	const formats = React.useMemo<FormatHandler[]>(() => allFormats().filter((f) => !f.readOnly), [open]);
+	const formats = React.useMemo<FormatHandler[]>(() => allFormats().filter((f) => f.exts.length > 0), [open]);
 	const [formatId, setFormatId] = React.useState<string>(formats[0]?.id ?? 'tibia');
 	const [version, setVersion] = React.useState<ClientVersion>(DEFAULT_VERSION);
 	const [extended, setExtended] = React.useState(false);

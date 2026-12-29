@@ -3,10 +3,11 @@ import type { FormatConfig, ClientVersion } from '../tibia/types';
 import type { LoadResult, LoadRequest, FormatHandler } from '../registry';
 
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 
+import { CATALOG_FILE } from './constants';
 import { decodeAppearances } from './details';
-import { exportClassic } from './classicExport';
+import { withSheetProgress } from './progress';
+import { compileClientAssets } from './compile';
 import { TIBIA_FORMAT_CONFIG } from '../tibia/types';
 import { TIBIA_PROPERTY_SCHEMA } from '../tibia/propertySchema';
 import { loadSpriteIds, loadSpriteIdsLz4 } from '../tibia/loader';
@@ -28,21 +29,10 @@ interface ClientAssets {
 	versionLabel: null | string;
 }
 
-interface ConversionProgress {
-	total: number;
-	current: number;
-}
-
-const prepareClientAssets = async (catalogPath: string, onProgress: LoadRequest['onProgress']): Promise<ClientAssets> => {
-	const unlisten = await listen<ConversionProgress>('client-assets-progress', ({ payload }) =>
-		onProgress?.('Converting sprite sheets (first open only)...', payload.current, payload.total)
+const prepareClientAssets = (catalogPath: string, onProgress: LoadRequest['onProgress']): Promise<ClientAssets> =>
+	withSheetProgress('Converting sprite sheets (first open after a change)...', onProgress, () =>
+		invoke<ClientAssets>('prepare_client_assets', { catalogPath })
 	);
-	try {
-		return await invoke<ClientAssets>('prepare_client_assets', { catalogPath });
-	} finally {
-		unlisten();
-	}
-};
 
 const toClientVersion = ({ version, versionLabel }: ClientAssets): ClientVersion => ({
 	datSignature: 0,
@@ -92,17 +82,15 @@ const loadClientAssets = async ({ filePath, onProgress }: LoadRequest): Promise<
 export const clientAssetsHandler: FormatHandler = {
 	exts: [],
 	kind: 'file',
-	exportClassic,
-	readOnly: true,
+	convertible: true,
 	alphaChannel: true,
 	id: 'client-assets',
 	load: loadClientAssets,
+	fileName: CATALOG_FILE,
+	reloadsAfterCompile: true,
 	config: CLIENT_ASSETS_CONFIG,
-	fileName: 'catalog-content.json',
+	compile: compileClientAssets,
 	loadDialogTitle: 'Open Tibia 11+ client assets',
 	loadSprites: (data, ids) => loadSpriteIds(data.sprPath!, ids, data.transparency, data.sprites),
-	loadSpritesLz4: (data, ids) => loadSpriteIdsLz4(data.sprPath!, ids, data.transparency, data.sprites),
-	compile: async () => {
-		throw new Error('Saving Tibia 11+ client assets is not supported yet.');
-	}
+	loadSpritesLz4: (data, ids) => loadSpriteIdsLz4(data.sprPath!, ids, data.transparency, data.sprites)
 };

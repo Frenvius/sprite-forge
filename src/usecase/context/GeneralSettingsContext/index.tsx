@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 export interface GeneralSettings {
 	defaultZoom: number;
+	backupsKept: number;
 	backupOnSave: boolean;
 	listThumbScale: number;
 	listAmountObjects: number;
@@ -17,6 +18,7 @@ interface GeneralSettingsContextType {
 
 const DEFAULT_SETTINGS: GeneralSettings = {
 	defaultZoom: 2,
+	backupsKept: 5,
 	listThumbScale: 1,
 	backupOnSave: true,
 	listAmountObjects: 100,
@@ -32,6 +34,7 @@ export const GeneralSettingsProvider = ({ children }: { children: React.ReactNod
 	React.useEffect(() => {
 		invoke<{
 			default_zoom: number;
+			backups_kept: number;
 			backup_on_save: boolean;
 			list_thumb_scale: number;
 			list_amount_objects: number;
@@ -41,6 +44,7 @@ export const GeneralSettingsProvider = ({ children }: { children: React.ReactNod
 			.then((saved) => {
 				setSettingsState({
 					defaultZoom: saved.default_zoom ?? 2,
+					backupsKept: saved.backups_kept ?? 5,
 					backupOnSave: saved.backup_on_save ?? true,
 					listThumbScale: saved.list_thumb_scale ?? 1,
 					listAmountObjects: saved.list_amount_objects,
@@ -58,6 +62,7 @@ export const GeneralSettingsProvider = ({ children }: { children: React.ReactNod
 		invoke('set_general_settings', {
 			settings: {
 				default_zoom: next.defaultZoom,
+				backups_kept: next.backupsKept,
 				backup_on_save: next.backupOnSave,
 				list_thumb_scale: next.listThumbScale,
 				list_amount_objects: next.listAmountObjects,

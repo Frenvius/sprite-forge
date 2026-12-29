@@ -1254,8 +1254,9 @@ impl DatReader {
                 (frames > 1, None, None, None, None)
             };
 
-            let total_sprites = width as u32 * height as u32 * layers as u32
-                * pattern_x as u32 * pattern_y as u32 * pattern_z as u32 * frames as u32;
+            let total_sprites = [width, height, layers, pattern_x, pattern_y, pattern_z, frames]
+                .iter()
+                .fold(1u32, |total, &size| total.saturating_mul(size as u32));
 
             if total_sprites > 4096 {
                 return Err(io::Error::new(io::ErrorKind::InvalidData,

@@ -37,6 +37,7 @@ export const useObjectProperties = (override?: {
 		hasUnsavedChanges,
 		openedItemCategory,
 		markUnsavedChanges,
+		setHasPendingDraft,
 		notifySpritesLoaded,
 		setHighlightedSpriteId
 	} = useAssetData();
@@ -266,6 +267,14 @@ export const useObjectProperties = (override?: {
 
 		return original !== current;
 	};
+
+	const isDraftDirty = !override && hasChanges && !!draftItem && Object.keys(draftItem).some(hasPropertyChanged);
+
+	React.useEffect(() => {
+		if (override) return;
+		setHasPendingDraft(isDraftDirty);
+		return () => setHasPendingDraft(false);
+	}, [override, isDraftDirty, setHasPendingDraft]);
 
 	const handleUndoProperty = (property: string) => {
 		if (!originalItemRef.current || !draftItem) return;

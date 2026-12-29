@@ -1,6 +1,7 @@
 import type { Sprite, AssetData, ThingType, ServerItem, FormatConfig, ServerItemData } from '~/lib/formats/tibia';
 
 import React from 'react';
+import { invoke } from '@tauri-apps/api/core';
 
 import { useConfirm } from '~/usecase/context/ConfirmContext';
 import { getFormat, formatByConfigName } from '~/lib/formats/registry';
@@ -20,6 +21,15 @@ import {
 	TIBIA_FORMAT_CONFIG,
 	createServerItemFromThing
 } from '~/lib/formats/tibia';
+
+const closeReplacedSpr = async (previous: null | AssetData, next: AssetData): Promise<void> => {
+	if (!previous?.sprPath || previous.sprPath === next.sprPath) return;
+	try {
+		await invoke('close_spr_file', { path: previous.sprPath });
+	} catch (e) {
+		console.warn('Failed to close previous SPR file:', e);
+	}
+};
 
 interface ItemSnapshot {
 	count: number;
@@ -45,6 +55,7 @@ interface AssetDataContextType {
 	autoSyncServer: boolean;
 	openedItems: ThingType[];
 	markDatDirty: () => void;
+	hasPendingDraft: boolean;
 	spriteLoadVersion: number;
 	undo: () => null | string;
 	redo: () => null | string;
@@ -66,6 +77,7 @@ interface AssetDataContextType {
 	openedItemCategory: null | ThingCategory;
 	setAutoSyncServer: (value: boolean) => void;
 	setServerProfile: (profileId: string) => void;
+	setHasPendingDraft: (pending: boolean) => void;
 	setOpenedSpriteId: (id: null | number) => void;
 	setFormatConfig: (config: FormatConfig) => void;
 	ensureServerItem: (clientId: number) => boolean;
@@ -74,6 +86,7 @@ interface AssetDataContextType {
 	setHighlightedItemId: (id: null | number) => void;
 	setHighlightedSpriteId: (id: null | number) => void;
 	createMissingServerItems: () => { created: number };
+	replaceData: (reloaded: AssetData) => Promise<void>;
 	getServerItem: (serverId: number) => null | ServerItem;
 	setSelectedCategory: (category: ThingCategory) => void;
 	attachServerItems: (serverItems: ServerItemData) => void;
@@ -158,6 +171,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 	const [modifiedSprites, setModifiedSprites] = React.useState<Map<number, Sprite>>(new Map());
 	const [modifiedServerIds, setModifiedServerIds] = React.useState<Set<number>>(new Set());
 	const [datDirty, setDatDirty] = React.useState(false);
+	const [hasPendingDraft, setHasPendingDraft] = React.useState(false);
 	const undoStackRef = React.useRef<UndoEntry[]>([]);
 	const redoStackRef = React.useRef<UndoEntry[]>([]);
 	const [historyVersion, setHistoryVersion] = React.useState(0);
@@ -220,17 +234,24 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		[openedItemId, openedItemCategory]
 	);
 
+	const replaceData = React.useCallback(
+		async (reloaded: AssetData) => {
+			await closeReplacedSpr(data, reloaded);
+			undoStackRef.current = [];
+			redoStackRef.current = [];
+			setHistoryVersion((v) => v + 1);
+			setOpenedItems((items) => items.flatMap(({ id, category }) => getCategoryMap(reloaded, category).get(id) ?? []));
+			setDataState(reloaded);
+			setUpdateCounter((c) => c + 1);
+			localStorage.setItem('sprite-forge-spr-path', reloaded.sprPath ?? '');
+			localStorage.setItem('sprite-forge-sprites-count', String(reloaded.spritesCount));
+		},
+		[data]
+	);
+
 	const setData = React.useCallback(
 		async (newData: AssetData, reader: SpriteReader, skipBackendSync = false) => {
-			if (data?.sprPath && data.sprPath !== newData.sprPath) {
-				try {
-					const { invoke } = await import('@tauri-apps/api/core');
-					await invoke('close_spr_file', { path: data.sprPath });
-					console.log('Closed previous SPR file:', data.sprPath);
-				} catch (e) {
-					console.warn('Failed to close previous SPR file:', e);
-				}
-			}
+			await closeReplacedSpr(data, newData);
 			if (data?.datPath && data.datPath !== newData.datPath) {
 				try {
 					const { invoke } = await import('@tauri-apps/api/core');
@@ -955,10 +976,13 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				throw new Error('No project open');
 			}
 
-			const { getCommitState, decodeCommitSpritePayload } = await import('~/lib/versionControl');
+			const { getCommitState, belongsToProject, decodeCommitSpritePayload } = await import('~/lib/versionControl');
 			const commit = await getCommitState(hash);
 			if (!commit) {
 				throw new Error('Commit not found or unreadable');
+			}
+			if (commit.project && !belongsToProject(commit, data.datPath ?? '')) {
+				throw new Error('This version belongs to another project');
 			}
 
 			let itemsRestored = 0;
@@ -1032,6 +1056,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				updateThing,
 				openedItems,
 				captureUndo,
+				replaceData,
 				spriteReader,
 				openedItemId,
 				compileFiles,
@@ -1048,6 +1073,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				setOpenedItemId,
 				modifiedSprites,
 				setFormatConfig,
+				hasPendingDraft,
 				removeOpenedItem,
 				selectedCategory,
 				hasModifiedItems,
@@ -1065,6 +1091,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				openedItemCategory,
 				markUnsavedChanges,
 				notifySpriteImport,
+				setHasPendingDraft,
 				setSelectedCategory,
 				notifySpritesLoaded,
 				highlightedSpriteId,

@@ -2299,6 +2299,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+
+[[package]]
 name = "malloc_buf"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4105,6 +4111,7 @@ dependencies = [
  "image 0.24.9",
  "lz4_flex",
  "lzma-rs",
+ "lzma-rust2",
  "memmap2",
  "mlua",
  "objc",

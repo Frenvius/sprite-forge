@@ -1,10 +1,12 @@
-import { useState, useEffect } from 'react';
+import React from 'react';
 
+import { Label } from '~/components/ui/label';
 import { Slider } from '~/components/ui/slider';
 import { Switch } from '~/components/ui/switch';
 import { Button } from '~/components/ui/button';
 import { ZOOM_LEVELS } from '~/usecase/util/constants';
 import { useGeneralSettings } from '~/usecase/context/GeneralSettingsContext';
+import { Select, SelectItem, SelectValue, SelectContent, SelectTrigger } from '~/components/ui/select';
 import { Dialog, DialogTitle, DialogHeader, DialogContent, DialogDescription } from '~/components/ui/dialog';
 
 interface SettingsDialogProps {
@@ -15,20 +17,25 @@ interface SettingsDialogProps {
 const MIN = 25;
 const MAX = 500;
 const STEP = 25;
+const BACKUP_CHOICES = [1, 3, 5, 10, 20, 0];
 
 export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
 	const { settings, setSettings } = useGeneralSettings();
-	const [objects, setObjects] = useState(settings.listAmountObjects);
-	const [sprites, setSprites] = useState(settings.listAmountSprites);
-	const [thumbScale, setThumbScale] = useState(settings.listThumbScale);
+	const [objects, setObjects] = React.useState(settings.listAmountObjects);
+	const [sprites, setSprites] = React.useState(settings.listAmountSprites);
+	const [thumbScale, setThumbScale] = React.useState(settings.listThumbScale);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		if (open) {
 			setObjects(settings.listAmountObjects);
 			setSprites(settings.listAmountSprites);
 			setThumbScale(settings.listThumbScale);
 		}
 	}, [open, settings.listAmountObjects, settings.listAmountSprites, settings.listThumbScale]);
+
+	const backupChoices = BACKUP_CHOICES.includes(settings.backupsKept)
+		? BACKUP_CHOICES
+		: [settings.backupsKept, ...BACKUP_CHOICES];
 
 	const commit = (next: { objects: number; sprites: number }) => {
 		setSettings({
@@ -40,7 +47,7 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="sm:max-w-[480px] gap-0 p-0 overflow-hidden">
+			<DialogContent className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[480px]">
 				<DialogHeader className="space-y-1 px-6 pt-6 pb-4 border-b-0">
 					<DialogTitle className="text-lg font-semibold tracking-tight">Settings</DialogTitle>
 					<DialogDescription className="text-xs">Tweak how Sprite Forge loads and lists things.</DialogDescription>
@@ -50,7 +57,7 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
 					<div className="inline-flex h-9 items-center border-b-2 border-primary px-1 text-sm font-medium">General</div>
 				</div>
 
-				<div className="px-6 py-5 space-y-5">
+				<div className="min-h-0 space-y-5 overflow-y-auto px-6 py-5">
 					<section className="space-y-3">
 						<h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">List Amount</h3>
 						<div className="space-y-3 rounded-lg border border-border bg-muted/40 p-3">
@@ -142,7 +149,7 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
 							<div className="space-y-0.5">
 								<div className="text-sm text-foreground">Back up files on save</div>
 								<div className="text-[10px] text-muted-foreground">
-									Copy the existing .dat/.spr to a timestamped .bak before overwriting.
+									Copy the existing files to a timestamped .bak before overwriting.
 								</div>
 							</div>
 							<Switch
@@ -150,6 +157,30 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
 								onCheckedChange={(checked) => setSettings({ ...settings, backupOnSave: checked })}
 							/>
 						</label>
+						<div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 p-3">
+							<div>
+								<Label htmlFor="backups-kept" className="text-sm font-normal text-foreground">
+									Backups to keep
+								</Label>
+								<div className="text-[10px] text-muted-foreground">Per file, oldest removed first.</div>
+							</div>
+							<Select
+								disabled={!settings.backupOnSave}
+								value={String(settings.backupsKept)}
+								onValueChange={(value) => setSettings({ ...settings, backupsKept: Number(value) })}
+							>
+								<SelectTrigger id="backups-kept" className="h-8 w-28 text-xs">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									{backupChoices.map((count) => (
+										<SelectItem key={count} value={String(count)}>
+											{count === 0 ? 'Keep all' : count}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+						</div>
 					</section>
 				</div>
 			</DialogContent>

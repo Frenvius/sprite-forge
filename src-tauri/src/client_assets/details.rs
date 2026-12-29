@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::protobuf::{append_numbers, Message, Value};
 
 const NPC_OFFER: u64 = 40;
@@ -66,6 +68,11 @@ impl ClientDetails {
 
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.description.is_empty() && self.attributes.is_empty() && self.npc_offers.is_empty()
+    }
+
+    pub fn flags(&self) -> HashSet<u16> {
+        let offers = (!self.npc_offers.is_empty()).then_some(NPC_OFFER as u16);
+        self.attributes.iter().map(|attribute| attribute.id).chain(offers).collect()
     }
 
     pub fn read_flags(&mut self, message: Message) -> Result<(), String> {
@@ -161,6 +168,7 @@ mod tests {
         let expected: Vec<(u16, &[u32])> =
             vec![(41, &[907]), (42, &[1]), (58, &[2, 4]), (62, &[1, 5]), (64, &[5]), (91, &[1])];
         assert_eq!(attributes, expected);
+        assert_eq!(details.flags(), HashSet::from([40, 41, 42, 58, 62, 64, 91]));
         assert_eq!((details.npc_offers[0].npc.as_str(), details.npc_offers[0].sell_price), ("Al Dee", 50));
         assert_eq!(details.npc_offers[0].buy_price, 8);
     }

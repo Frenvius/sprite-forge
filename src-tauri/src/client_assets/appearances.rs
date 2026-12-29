@@ -233,6 +233,10 @@ fn apply_flags(message: Message, thing: &mut ThingType) -> Result<(), String> {
             _ => {}
         }
     }
+    if !thing.is_market_item {
+        thing.market_restrict_level = 0;
+        return Ok(());
+    }
     thing.market_restrict_profession = vocations.iter().filter(|&&v| v < 16).fold(0, |mask, v| mask | 1 << v);
     Ok(())
 }

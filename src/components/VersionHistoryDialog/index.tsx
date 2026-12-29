@@ -1,6 +1,6 @@
-import type { CommitLog } from '~/lib/versionControl';
+import type { CommitLogEntry } from '~/lib/versionControl';
 
-import { useState, useEffect } from 'react';
+import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { Clock, Trash2, Package, RotateCcw, FolderOpen } from 'lucide-react';
@@ -10,8 +10,9 @@ import { Label } from '~/components/ui/label';
 import { Button } from '~/components/ui/button';
 import { useToast } from '~/usecase/hooks/useToast';
 import { ScrollArea } from '~/components/ui/scroll-area';
+import { useConfirm } from '~/usecase/context/ConfirmContext';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
-import { getCommitHistory, cleanOldVersions } from '~/lib/versionControl';
+import { belongsToProject, getCommitHistory, cleanOldVersions } from '~/lib/versionControl';
 import { Dialog, DialogTitle, DialogHeader, DialogContent, DialogDescription } from '~/components/ui/dialog';
 
 interface VersionHistoryDialogProps {
@@ -22,14 +23,17 @@ interface VersionHistoryDialogProps {
 export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialogProps) => {
 	const { toast } = useToast();
 	const { data, restoreCommit } = useAssetData();
-	const [commitLog, setCommitLog] = useState<null | CommitLog>(null);
-	const [loading, setLoading] = useState(false);
-	const [cleanupDays, setCleanupDays] = useState('30');
-	const [cleanupCount, setCleanupCount] = useState('10');
-	const [restoringHash, setRestoringHash] = useState<null | string>(null);
+	const confirm = useConfirm();
+	const [commits, setCommits] = React.useState<CommitLogEntry[]>([]);
+	const [loading, setLoading] = React.useState(false);
+	const [cleanupDays, setCleanupDays] = React.useState('30');
+	const [cleanupCount, setCleanupCount] = React.useState('10');
+	const [restoringHash, setRestoringHash] = React.useState<null | string>(null);
 
-	// Load commit history when dialog opens
-	useEffect(() => {
+	const isListed = (commit: CommitLogEntry): boolean =>
+		!commit.project || (!!data?.datPath && belongsToProject(commit, data.datPath));
+
+	React.useEffect(() => {
 		if (open) {
 			loadCommitHistory();
 		}
@@ -39,7 +43,7 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 		setLoading(true);
 		try {
 			const history = await getCommitHistory();
-			setCommitLog(history);
+			setCommits(history.commits.filter(isListed));
 		} catch (err) {
 			console.error('Failed to load commit history:', err);
 			toast({
@@ -64,7 +68,7 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 		}
 
 		try {
-			const deleted = await cleanOldVersions({ olderThanDays: days });
+			const deleted = await cleanOldVersions({ appliesTo: isListed, olderThanDays: days });
 
 			toast({
 				title: 'Cleanup complete',
@@ -94,7 +98,7 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 		}
 
 		try {
-			const deleted = await cleanOldVersions({ keepLast: count });
+			const deleted = await cleanOldVersions({ keepLast: count, appliesTo: isListed });
 
 			toast({
 				title: 'Cleanup complete',
@@ -131,7 +135,7 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 		return 'Just now';
 	};
 
-	const handleRestore = async (hash: string) => {
+	const handleRestore = async ({ hash, project }: CommitLogEntry) => {
 		if (!data) {
 			toast({
 				variant: 'destructive',
@@ -141,9 +145,14 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 			return;
 		}
 
-		const confirmed = window.confirm(
-			'Restore this version?\n\nIt will revert the affected items and sprites in memory. You still need to compile to write the rollback to disk.'
-		);
+		const confirmed = await confirm({
+			variant: 'warning',
+			confirmLabel: 'Restore',
+			title: project ? 'Restore this version?' : 'Restore a version from an unknown project?',
+			description: project
+				? 'The affected objects and sprites are reverted in memory. Compile to write the rollback to disk.'
+				: 'This version was saved before the history was split by project. If it came from another client, restoring it replaces unrelated objects and sprites here.'
+		});
 		if (!confirmed) return;
 
 		setRestoringHash(hash);
@@ -193,7 +202,7 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 							Open Settings Folder
 						</Button>
 					</div>
-					<DialogDescription>View and manage compilation history with version control</DialogDescription>
+					<DialogDescription>Every compile of this project, newest first</DialogDescription>
 				</DialogHeader>
 
 				<div className="flex-1 flex flex-col gap-4 overflow-hidden">
@@ -202,10 +211,10 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 						<h3 className="text-sm font-medium mb-2">Commits</h3>
 						{loading ? (
 							<div className="flex items-center justify-center h-32 text-sm text-muted-foreground">Loading...</div>
-						) : commitLog && commitLog.commits.length > 0 ? (
+						) : commits.length > 0 ? (
 							<ScrollArea className="flex-1 border rounded-md">
 								<div className="p-3 space-y-2">
-									{commitLog.commits.map((commit) => (
+									{commits.map((commit) => (
 										<div
 											key={commit.hash}
 											className="p-3 rounded-md bg-secondary/30 border border-border/50 hover:bg-secondary/50 transition-colors"
@@ -219,6 +228,7 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 														<span className="text-xs text-muted-foreground font-mono">{formatDate(commit.timestamp)}</span>
 													</div>
 													<p className="text-sm font-medium mb-2">{commit.message}</p>
+													{!commit.project && <p className="text-xs text-amber-500 mb-2">Unknown project</p>}
 													<div className="flex items-center gap-3 text-xs text-muted-foreground">
 														<div className="flex items-center gap-1">
 															<Package className="h-3 w-3" />
@@ -243,7 +253,7 @@ export const VersionHistoryDialog = ({ open, onOpenChange }: VersionHistoryDialo
 														variant="outline"
 														className="h-7 text-xs"
 														disabled={restoringHash !== null}
-														onClick={() => handleRestore(commit.hash)}
+														onClick={() => void handleRestore(commit)}
 													>
 														<RotateCcw className="h-3 w-3 mr-1" />
 														{restoringHash === commit.hash ? 'Restoring...' : 'Restore'}

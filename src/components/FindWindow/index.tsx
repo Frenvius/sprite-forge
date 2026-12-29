@@ -1,7 +1,7 @@
+import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import {
 	X,
 	Edit,
@@ -20,7 +20,6 @@ import {
 
 import { cn } from '~/lib/utils';
 import { Input } from '~/components/ui/input';
-import { Switch } from '~/components/ui/switch';
 import { Button } from '~/components/ui/button';
 import { Slider } from '~/components/ui/slider';
 import { isValidSpriteId } from '~/lib/formats/tibia';
@@ -29,9 +28,12 @@ import { ScrollArea } from '~/components/ui/scroll-area';
 import { type ViewMode, type SimilarityRef } from './types';
 import { SpriteCanvas } from '~/components/commons/SpriteCanvas';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
-import { PROPERTIES, VIEW_MODES, CATEGORY_BYTE } from './constants';
+import { CATALOG_FILE } from '~/lib/formats/clientAssets/constants';
 import { WindowControls } from '~/components/commons/WindowControls';
+import { PropertyFilter } from '~/components/FindWindow/PropertyFilter';
+import { CLIENT_FLAG_FILTERS } from '~/lib/formats/clientAssets/attributes';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '~/components/ui/tabs';
+import { PROPERTIES, VIEW_MODES, CATEGORY_BYTE, SHARED_PROPERTIES } from './constants';
 import { ThingType, ThingCategory, TIBIA_FORMAT_CONFIG } from '~/lib/formats/tibia/types';
 import { Select, SelectItem, SelectValue, SelectContent, SelectTrigger } from '~/components/ui/select';
 import { ContextMenu, ContextMenuItem, ContextMenuContent, ContextMenuTrigger } from '~/components/ui/context-menu';
@@ -79,24 +81,22 @@ function encodeFindSimilarPayload(
 
 export const FindWindow = () => {
 	const { data, setData, spriteSize, setOpenedItemId, notifySpritesLoaded } = useAssetData();
-	const [selectedCategory, setSelectedCategory] = useState<'all' | ThingCategory>('all');
-	const [properties, setProperties] = useState<Record<string, boolean>>(
-		PROPERTIES.reduce((acc, prop) => ({ ...acc, [prop.property]: false }), {})
-	);
-	const [name, setName] = useState('');
-	const [spriteIdInput, setSpriteIdInput] = useState('');
-	const [searchResults, setSearchResults] = useState<Array<{ id: number; category: ThingCategory }>>([]);
-	const [resultThings, setResultThings] = useState<Map<string, ThingType>>(new Map());
-	const [isSearching, setIsSearching] = useState(false);
-	const [selectedResultId, setSelectedResultId] = useState<null | number>(null);
-	const [selectedResultCategory, setSelectedResultCategory] = useState<null | ThingCategory>(null);
-	const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-	const [anchorKey, setAnchorKey] = useState<null | string>(null);
-	const [viewMode, setViewModeState] = useState<ViewMode>('list');
-	const [similarityRefs, setSimilarityRefs] = useState<SimilarityRef[]>([]);
-	const [similarityThreshold, setSimilarityThreshold] = useState<number>(70);
+	const [selectedCategory, setSelectedCategory] = React.useState<'all' | ThingCategory>('all');
+	const [properties, setProperties] = React.useState<Record<string, boolean>>({});
+	const [name, setName] = React.useState('');
+	const [spriteIdInput, setSpriteIdInput] = React.useState('');
+	const [searchResults, setSearchResults] = React.useState<Array<{ id: number; category: ThingCategory }>>([]);
+	const [resultThings, setResultThings] = React.useState<Map<string, ThingType>>(new Map());
+	const [isSearching, setIsSearching] = React.useState(false);
+	const [selectedResultId, setSelectedResultId] = React.useState<null | number>(null);
+	const [selectedResultCategory, setSelectedResultCategory] = React.useState<null | ThingCategory>(null);
+	const [selectedKeys, setSelectedKeys] = React.useState<Set<string>>(new Set());
+	const [anchorKey, setAnchorKey] = React.useState<null | string>(null);
+	const [viewMode, setViewModeState] = React.useState<ViewMode>('list');
+	const [similarityRefs, setSimilarityRefs] = React.useState<SimilarityRef[]>([]);
+	const [similarityThreshold, setSimilarityThreshold] = React.useState<number>(70);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		invoke<null | string>('get_find_list_view_mode')
 			.then((mode) => {
 				if (mode && VIEW_MODES.includes(mode as ViewMode)) {
@@ -106,15 +106,15 @@ export const FindWindow = () => {
 			.catch(() => {});
 	}, []);
 
-	const setViewMode = useCallback((mode: ViewMode) => {
+	const setViewMode = React.useCallback((mode: ViewMode) => {
 		setViewModeState(mode);
 		invoke('set_find_list_view_mode', { mode }).catch(() => {});
 	}, []);
-	const parentRef = useRef<HTMLDivElement>(null);
+	const parentRef = React.useRef<HTMLDivElement>(null);
 
-	const [parentWidth, setParentWidth] = useState(0);
+	const [parentWidth, setParentWidth] = React.useState(0);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		if (!parentRef.current) return;
 		const observer = new ResizeObserver((entries) => {
 			for (const entry of entries) {
@@ -125,7 +125,7 @@ export const FindWindow = () => {
 		return () => observer.disconnect();
 	}, [parentRef.current]);
 
-	const itemsPerRow = useMemo(() => {
+	const itemsPerRow = React.useMemo(() => {
 		if (viewMode === 'list') return 1;
 		if (viewMode === 'large') return 1;
 		if (viewMode === 'grid') return 2;
@@ -151,11 +151,16 @@ export const FindWindow = () => {
 		}
 	});
 
+	const hasItemProperties = selectedCategory === 'all' || selectedCategory === 'item';
+	const visibleProperties = hasItemProperties ? PROPERTIES : PROPERTIES.filter((prop) => SHARED_PROPERTIES.has(prop.property));
+	const isClientAssets = !!localStorage.getItem('sprite-forge-dat-path')?.toLowerCase().endsWith(CATALOG_FILE);
+	const clientFilters = isClientAssets && hasItemProperties ? CLIENT_FLAG_FILTERS : [];
+
 	const handlePropertyToggle = (property: string) => {
 		setProperties((prev) => ({ ...prev, [property]: !prev[property] }));
 	};
 
-	const handleFind = useCallback(async () => {
+	const handleFind = React.useCallback(async () => {
 		const datPath = localStorage.getItem('sprite-forge-dat-path');
 		if (!datPath) {
 			setSearchResults([]);
@@ -194,12 +199,10 @@ export const FindWindow = () => {
 								: new Uint8Array(response);
 			} else {
 				const activeProperties: Record<string, boolean> = {};
-				const relevantProps = ['hasLight', 'hasOffset', 'animateAlways'];
-
 				for (const [propName, value] of Object.entries(properties)) {
 					if (value === true) {
 						if (selectedCategory !== 'all' && selectedCategory !== 'item') {
-							if (!relevantProps.includes(propName)) {
+							if (!SHARED_PROPERTIES.has(propName)) {
 								continue;
 							}
 						}
@@ -381,7 +384,7 @@ export const FindWindow = () => {
 		}
 	}, [name, properties, selectedCategory, spriteIdInput, similarityRefs, similarityThreshold]);
 
-	const selectResult = useCallback(
+	const selectResult = React.useCallback(
 		async (id: number, category: ThingCategory) => {
 			const { emit } = await import('@tauri-apps/api/event');
 			await emit('select_thing', { id, category });
@@ -390,13 +393,13 @@ export const FindWindow = () => {
 		[setOpenedItemId]
 	);
 
-	const handleSelect = useCallback(() => {
+	const handleSelect = React.useCallback(() => {
 		if (selectedResultId !== null && selectedResultCategory !== null) {
 			selectResult(selectedResultId, selectedResultCategory);
 		}
 	}, [selectedResultId, selectedResultCategory, selectResult]);
 
-	const handleResultClick = useCallback(
+	const handleResultClick = React.useCallback(
 		(id: number, category: ThingCategory, e?: React.MouseEvent) => {
 			const key = `${category}-${id}`;
 			setSelectedResultId(id);
@@ -434,7 +437,7 @@ export const FindWindow = () => {
 		[anchorKey, searchResults, selectedKeys]
 	);
 
-	const handleResultDoubleClick = useCallback(
+	const handleResultDoubleClick = React.useCallback(
 		(id: number, category: ThingCategory) => {
 			const key = `${category}-${id}`;
 			setSelectedResultId(id);
@@ -446,7 +449,7 @@ export const FindWindow = () => {
 		[selectResult]
 	);
 
-	const handleContextMenuTarget = useCallback(
+	const handleContextMenuTarget = React.useCallback(
 		(id: number, category: ThingCategory) => {
 			const key = `${category}-${id}`;
 			if (!selectedKeys.has(key)) {
@@ -459,7 +462,7 @@ export const FindWindow = () => {
 		[selectedKeys]
 	);
 
-	const emitFindAction = useCallback(async (action: string, targets: Array<{ id: number; category: ThingCategory }>) => {
+	const emitFindAction = React.useCallback(async (action: string, targets: Array<{ id: number; category: ThingCategory }>) => {
 		if (targets.length === 0) return;
 		const { emit } = await import('@tauri-apps/api/event');
 		const grouped = new Map<ThingCategory, number[]>();
@@ -473,11 +476,11 @@ export const FindWindow = () => {
 		}
 	}, []);
 
-	const canFindSimilarThing = useCallback((thing: ThingType | undefined) => {
+	const canFindSimilarThing = React.useCallback((thing: ThingType | undefined) => {
 		return !!thing?.spriteIndex?.some((sid) => isValidSpriteId(sid));
 	}, []);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		const run = async () => {
 			if (!data || !data.sprPath || searchResults.length === 0) return;
 
@@ -505,10 +508,10 @@ export const FindWindow = () => {
 		run();
 	}, [searchResults, data, notifySpritesLoaded]);
 
-	useEffect(() => {
-		if (!data) {
+	React.useEffect(() => {
+		const sprPath = localStorage.getItem('sprite-forge-spr-path');
+		if (!data || data.sprPath !== sprPath) {
 			const datPath = localStorage.getItem('sprite-forge-dat-path');
-			const sprPath = localStorage.getItem('sprite-forge-spr-path');
 			const transparency = localStorage.getItem('sprite-forge-transparency') === 'true';
 			const spritesCount = parseInt(localStorage.getItem('sprite-forge-sprites-count') || '0');
 
@@ -528,10 +531,10 @@ export const FindWindow = () => {
 				setData(minimalData, {} as any, true);
 			}
 		}
-	}, [data, setData]);
+	}, [data, setData, searchResults]);
 
-	const handleClear = useCallback(() => {
-		setProperties(PROPERTIES.reduce((acc, prop) => ({ ...acc, [prop.property]: false }), {}));
+	const handleClear = React.useCallback(() => {
+		setProperties({});
 		setName('');
 		setSpriteIdInput('');
 		setSearchResults([]);
@@ -543,13 +546,13 @@ export const FindWindow = () => {
 		setAnchorKey(null);
 	}, []);
 
-	const handleClose = useCallback(async () => {
+	const handleClose = React.useCallback(async () => {
 		handleClear();
 		const appWindow = getCurrentWindow();
 		await appWindow.hide();
 	}, [handleClear]);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		let unlisten: undefined | (() => void);
 
 		const setupListener = async () => {
@@ -566,15 +569,15 @@ export const FindWindow = () => {
 		};
 	}, [handleClose]);
 
-	const pendingSpriteIdRef = useRef<null | number>(null);
-	useEffect(() => {
+	const pendingSpriteIdRef = React.useRef<null | number>(null);
+	React.useEffect(() => {
 		let unlisten: undefined | (() => void);
 		const setupListener = async () => {
 			const { listen } = await import('@tauri-apps/api/event');
 			unlisten = await listen<{ spriteId: number }>('find_by_sprite', (event) => {
 				const sid = event.payload?.spriteId;
 				if (!sid || sid <= 0) return;
-				setProperties(PROPERTIES.reduce((acc, prop) => ({ ...acc, [prop.property]: false }), {}));
+				setProperties({});
 				setName('');
 				setSelectedCategory('all');
 				setSpriteIdInput(String(sid));
@@ -587,19 +590,19 @@ export const FindWindow = () => {
 		};
 	}, []);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		if (pendingSpriteIdRef.current !== null && spriteIdInput === String(pendingSpriteIdRef.current)) {
 			pendingSpriteIdRef.current = null;
 			handleFind();
 		}
 	}, [spriteIdInput, handleFind]);
 
-	const pendingSimilarityRef = useRef<boolean>(false);
+	const pendingSimilarityRef = React.useRef<boolean>(false);
 
-	const applySimilarityRefs = useCallback((refs: SimilarityRef[]) => {
+	const applySimilarityRefs = React.useCallback((refs: SimilarityRef[]) => {
 		const cleaned = refs.filter((r) => typeof r.id === 'number' && r.category);
 		if (cleaned.length === 0) return;
-		setProperties(PROPERTIES.reduce((acc, prop) => ({ ...acc, [prop.property]: false }), {}));
+		setProperties({});
 		setName('');
 		setSpriteIdInput('');
 		const categories = new Set(cleaned.map((r) => r.category));
@@ -608,14 +611,14 @@ export const FindWindow = () => {
 		pendingSimilarityRef.current = true;
 	}, []);
 
-	const handleFindSimilarFromResult = useCallback(
+	const handleFindSimilarFromResult = React.useCallback(
 		(targets: Array<{ id: number; category: ThingCategory }>) => {
 			applySimilarityRefs(targets.map((t) => ({ id: t.id, category: t.category })));
 		},
 		[applySimilarityRefs]
 	);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		const raw = localStorage.getItem('sprite-forge-pending-find-similar');
 		if (!raw) return;
 		try {
@@ -629,7 +632,7 @@ export const FindWindow = () => {
 		localStorage.removeItem('sprite-forge-pending-find-similar');
 	}, [applySimilarityRefs]);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		let unlisten: undefined | (() => void);
 		const setupListener = async () => {
 			const { listen } = await import('@tauri-apps/api/event');
@@ -643,7 +646,7 @@ export const FindWindow = () => {
 		};
 	}, [applySimilarityRefs]);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		if (pendingSimilarityRef.current && similarityRefs.length > 0) {
 			pendingSimilarityRef.current = false;
 			handleFind();
@@ -757,18 +760,26 @@ export const FindWindow = () => {
 								</div>
 								<ScrollArea className="flex-1 px-3">
 									<div className="space-y-2 pb-2">
-										{PROPERTIES.filter((prop) => {
-											if (selectedCategory === 'all' || selectedCategory === 'item') return true;
-											const relevantProps = ['hasLight', 'hasOffset', 'animateAlways'];
-											return relevantProps.includes(prop.property);
-										}).map((prop) => (
-											<div key={prop.property} className="flex items-center justify-between">
-												<span className="text-xs">{prop.display}</span>
-												<Switch
-													checked={properties[prop.property] || false}
-													onCheckedChange={() => handlePropertyToggle(prop.property)}
-												/>
+										{visibleProperties.map((prop) => (
+											<PropertyFilter
+												key={prop.property}
+												label={prop.display}
+												checked={properties[prop.property] || false}
+												onToggle={() => handlePropertyToggle(prop.property)}
+											/>
+										))}
+										{clientFilters.length > 0 && (
+											<div className="pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+												12+ Attributes
 											</div>
+										)}
+										{clientFilters.map((filter) => (
+											<PropertyFilter
+												key={filter.property}
+												label={filter.display}
+												checked={properties[filter.property] || false}
+												onToggle={() => handlePropertyToggle(filter.property)}
+											/>
 										))}
 									</div>
 								</ScrollArea>

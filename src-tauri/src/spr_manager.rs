@@ -616,6 +616,20 @@ mod tests {
     }
 
     #[test]
+    fn refused_in_place_update_leaves_the_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, path) = open_manager_with_two_sprites(&dir);
+        let before = std::fs::read(&path).unwrap();
+
+        let refused = manager
+            .rewrite_file(&path, || crate::spr_writer::update_sprites_in_spr(&path, true, vec![sprite(3, 30)], 3))
+            .unwrap_err();
+
+        assert!(refused.contains("FULL_REWRITE_REQUIRED"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
     fn rewrite_drops_overrides_only_when_the_write_succeeds() {
         let dir = tempfile::tempdir().unwrap();
         let (mut manager, path) = open_manager_with_two_sprites(&dir);

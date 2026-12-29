@@ -62,20 +62,6 @@ export interface CompileRequest {
 
 export type CompileResult = null | { synced: number; created: number };
 
-export interface ClassicExportRequest {
-	data: AssetData;
-	datPath: string;
-	modifiedItems: ModifiedItemMap;
-	modifiedSprites: Map<number, Sprite>;
-	onProgress: (stage: string, current: number, total: number) => void;
-}
-
-export interface ClassicExportResult {
-	datPath: string;
-	sprPath: string;
-	spritesCount: number;
-}
-
 export interface FormatTool {
 	id: string;
 	label: string;
@@ -86,21 +72,21 @@ export interface FormatHandler {
 	id: string;
 	exts: string[];
 	fileName?: string;
-	readOnly?: boolean;
 	config: FormatConfig;
 	tools?: FormatTool[];
+	convertible?: boolean;
 	alphaChannel?: boolean;
 	kind: 'file' | 'folder';
 	loadDialogTitle?: string;
 	loadSprites?: SpriteLoader;
 	optimize?: SpriteOptimizer;
 	optimizerReadsDisk?: boolean;
+	reloadsAfterCompile?: boolean;
 	loadSpritesLz4?: SpriteLoader;
 	previewOptimize?: OptimizePreviewer;
 	companion?: { ext: string; label: string };
 	load(req: LoadRequest): Promise<LoadResult>;
 	compile(req: CompileRequest): Promise<CompileResult>;
-	exportClassic?(req: ClassicExportRequest): Promise<ClassicExportResult>;
 }
 
 const handlers = new Map<string, FormatHandler>();
@@ -121,7 +107,5 @@ export const formatByFileName = (name: string): undefined | FormatHandler => {
 		(h) => h.kind === 'file' && (h.fileName === lower || h.exts.some((ext) => lower.endsWith('.' + ext.toLowerCase())))
 	);
 };
-
-export const isReadOnlyFormat = (formatId?: string): boolean => !!formatId && !!getFormat(formatId)?.readOnly;
 
 export const formatExts = (): Set<string> => new Set(allFormats().flatMap((h) => h.exts));

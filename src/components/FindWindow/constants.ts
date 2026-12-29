@@ -10,6 +10,8 @@ export const CATEGORY_BYTE: Record<'all' | ThingCategory, number> = {
 	[ThingCategory.MISSILE]: 4
 };
 
+export const SHARED_PROPERTIES = new Set(['hasLight', 'hasOffset', 'animateAlways']);
+
 export const VIEW_MODES: ViewMode[] = ['list', 'grid', 'compact', 'large'];
 
 export const PROPERTIES: Array<{ display: string; property: string }> = [

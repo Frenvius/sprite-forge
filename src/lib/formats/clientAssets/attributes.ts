@@ -69,6 +69,13 @@ const ATTRIBUTES: Record<number, AttributeDefinition> = {
 	}
 };
 
+const NPC_OFFERS_FLAG = 40;
+
+export const CLIENT_FLAG_FILTERS = [
+	{ display: 'NPC Offers', property: `client:${NPC_OFFERS_FLAG}` },
+	...Object.entries(ATTRIBUTES).map(([id, { label }]) => ({ display: label, property: `client:${id}` }))
+].sort((a, b) => a.display.localeCompare(b.display));
+
 export interface AttributeDescription {
 	label: string;
 	value: string;

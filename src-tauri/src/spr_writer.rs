@@ -1,7 +1,9 @@
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write, Read, Seek, SeekFrom};
+use std::io::{BufReader, Write, Read, Seek, SeekFrom};
+
+use crate::file_store::replace_file;
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -12,13 +14,25 @@ pub struct SpriteWrite {
     pub compressed_pixels: Vec<u8>,
 }
 
+fn sprite_address(position: u64) -> Result<u32, String> {
+    u32::try_from(position).map_err(|_| "The SPR file would exceed the 4 GB limit of the format".to_string())
+}
+
 pub fn write_spr_file(
     path: &str,
     signature: u32,
     extended: bool,
     sprites: Vec<SpriteWrite>,
 ) -> Result<(), String> {
-    let mut file = File::create(path).map_err(|e| format!("Failed to create SPR file: {}", e))?;
+    replace_file(path, |file| write_sprites(file, signature, extended, sprites))
+}
+
+fn write_sprites(
+    file: &mut (impl Write + Seek),
+    signature: u32,
+    extended: bool,
+    sprites: Vec<SpriteWrite>,
+) -> Result<(), String> {
 
     let sprite_count = sprites.len() as u32;
     let header_size = if extended { 8 } else { 6 };
@@ -51,7 +65,7 @@ pub fn write_spr_file(
         if sprite.is_empty {
             addresses.push(0u32);
         } else {
-            addresses.push(current_position as u32);
+            addresses.push(sprite_address(current_position)?);
 
             file.write_all(&[0xFF, 0x00, 0xFF])
                 .map_err(|e| format!("Failed to write sprite RGB header: {}", e))?;
@@ -116,22 +130,12 @@ pub fn update_sprites_in_spr(
     };
 
     if sprites_count != existing_sprite_count {
-        file.seek(SeekFrom::Start(4))
-            .map_err(|e| format!("Failed to seek to sprite count: {}", e))?;
-
-        if extended {
-            file.write_all(&sprites_count.to_le_bytes())
-                .map_err(|e| format!("Failed to write new sprite count: {}", e))?;
-        } else {
-            if sprites_count > 0xFFFE {
-                return Err("Sprite count exceeds non-extended format limit (65534); 0xFFFF is reserved".to_string());
-            }
-            file.write_all(&(sprites_count as u16).to_le_bytes())
-                .map_err(|e| format!("Failed to write new sprite count: {}", e))?;
-        }
+        return Err(format!(
+            "FULL_REWRITE_REQUIRED: Sprite count changed from {} to {}. In-place update not safe.",
+            existing_sprite_count,
+            sprites_count
+        ));
     }
-
-    let max_count = std::cmp::max(existing_sprite_count, sprites_count);
 
     file.seek(SeekFrom::Start(header_size))
         .map_err(|e| format!("Failed to seek to address table: {}", e))?;
@@ -150,14 +154,6 @@ pub fn update_sprites_in_spr(
             return Err("Sprite ID cannot be 0".to_string());
         }
         sprites_to_update.insert(sprite.id, sprite);
-    }
-
-    if sprites_count != existing_sprite_count {
-        return Err(format!(
-            "FULL_REWRITE_REQUIRED: Sprite count changed from {} to {}. In-place update not safe.",
-            existing_sprite_count,
-            sprites_count
-        ));
     }
 
     let mut updated_addresses: HashMap<u32, u32> = HashMap::new();
@@ -187,10 +183,13 @@ pub fn update_sprites_in_spr(
             file.write_all(&sprite_data.compressed_pixels)
                 .map_err(|e| format!("Failed to write sprite data: {}", e))?;
 
-            updated_addresses.insert(sprite_id, current_write_position as u32);
+            updated_addresses.insert(sprite_id, sprite_address(current_write_position)?);
             current_write_position += 3 + 2 + length as u64;
         }
     }
+
+    file.sync_data()
+        .map_err(|e| format!("Failed to save sprite data: {}", e))?;
 
     for (sprite_id, new_address) in updated_addresses {
         let address_offset = header_size + ((sprite_id - 1) * 4) as u64;
@@ -202,7 +201,7 @@ pub fn update_sprites_in_spr(
             .map_err(|e| format!("Failed to write sprite address: {}", e))?;
     }
 
-    file.flush()
+    file.sync_data()
         .map_err(|e| format!("Failed to flush SPR file: {}", e))?;
 
     Ok(())
@@ -216,13 +215,6 @@ pub fn copy_spr_with_modifications(
     target_count: u32,
     modifications: Vec<SpriteWrite>,
 ) -> Result<(), String> {
-    let same_file = source_path == dest_path;
-    let temp_path = if same_file {
-        format!("{}.tmp", dest_path)
-    } else {
-        dest_path.to_string()
-    };
-
     let mut source = BufReader::new(
         File::open(source_path).map_err(|e| format!("Failed to open source SPR file: {}", e))?,
     );
@@ -267,131 +259,116 @@ pub fn copy_spr_with_modifications(
         mods_map.insert(sprite.id, sprite);
     }
 
-    let mut dest = BufWriter::new(
-        File::create(&temp_path).map_err(|e| format!("Failed to create dest SPR file: {}", e))?,
-    );
+    replace_file(dest_path, move |dest| {
+        dest.write_all(&signature.to_le_bytes())
+            .map_err(|e| format!("Failed to write signature: {}", e))?;
 
-    dest.write_all(&signature.to_le_bytes())
-        .map_err(|e| format!("Failed to write signature: {}", e))?;
-
-    if extended {
-        dest.write_all(&target_count.to_le_bytes())
-            .map_err(|e| format!("Failed to write sprite count: {}", e))?;
-    } else {
-        if target_count > 0xFFFE {
-            return Err("Sprite count exceeds non-extended format limit (65534); 0xFFFF is reserved".to_string());
-        }
-        dest.write_all(&(target_count as u16).to_le_bytes())
-            .map_err(|e| format!("Failed to write sprite count: {}", e))?;
-    }
-
-    let address_table_size = target_count * 4;
-    let data_start = header_size + address_table_size as u64;
-    let zero_addresses = vec![0u8; address_table_size as usize];
-    dest.write_all(&zero_addresses)
-        .map_err(|e| format!("Failed to write address table placeholder: {}", e))?;
-
-    let mut new_addresses = Vec::with_capacity(target_count as usize);
-    let mut current_position = data_start;
-    let mut bad_addresses = 0u32;
-
-    for sprite_id in 1..=target_count {
-        let source_address = if sprite_id <= sprite_count {
-            source_addresses[(sprite_id - 1) as usize]
+        if extended {
+            dest.write_all(&target_count.to_le_bytes())
+                .map_err(|e| format!("Failed to write sprite count: {}", e))?;
         } else {
-            0
-        };
+            if target_count > 0xFFFE {
+                return Err("Sprite count exceeds non-extended format limit (65534); 0xFFFF is reserved".to_string());
+            }
+            dest.write_all(&(target_count as u16).to_le_bytes())
+                .map_err(|e| format!("Failed to write sprite count: {}", e))?;
+        }
 
-        if let Some(mod_sprite) = mods_map.get(&sprite_id) {
-            if mod_sprite.is_empty {
+        let address_table_size = target_count * 4;
+        let data_start = header_size + address_table_size as u64;
+        let zero_addresses = vec![0u8; address_table_size as usize];
+        dest.write_all(&zero_addresses)
+            .map_err(|e| format!("Failed to write address table placeholder: {}", e))?;
+
+        let mut new_addresses = Vec::with_capacity(target_count as usize);
+        let mut current_position = data_start;
+        let mut bad_addresses = 0u32;
+
+        for sprite_id in 1..=target_count {
+            let source_address = if sprite_id <= sprite_count {
+                source_addresses[(sprite_id - 1) as usize]
+            } else {
+                0
+            };
+
+            if let Some(mod_sprite) = mods_map.get(&sprite_id) {
+                if mod_sprite.is_empty {
+                    new_addresses.push(0u32);
+                } else {
+                    new_addresses.push(sprite_address(current_position)?);
+
+                    dest.write_all(&[0xFF, 0x00, 0xFF])
+                        .map_err(|e| format!("Failed to write RGB header: {}", e))?;
+
+                    let length = mod_sprite.compressed_pixels.len();
+                    dest.write_all(&(length as u16).to_le_bytes())
+                        .map_err(|e| format!("Failed to write sprite length: {}", e))?;
+
+                    dest.write_all(&mod_sprite.compressed_pixels)
+                        .map_err(|e| format!("Failed to write sprite data: {}", e))?;
+
+                    current_position += 3 + 2 + length as u64;
+                }
+            } else if source_address == 0 {
                 new_addresses.push(0u32);
             } else {
-                new_addresses.push(current_position as u32);
+                if source_address as u64 + 5 > source_len {
+                    bad_addresses += 1;
+                    new_addresses.push(0u32);
+                    continue;
+                }
 
-                dest.write_all(&[0xFF, 0x00, 0xFF])
+                source.seek(SeekFrom::Start(source_address as u64))
+                    .map_err(|e| format!("Failed to seek to source sprite {}: {}", sprite_id, e))?;
+
+                let mut rgb = [0u8; 3];
+                source.read_exact(&mut rgb)
+                    .map_err(|e| format!("Failed to read RGB header for sprite {} at {}: {}", sprite_id, source_address, e))?;
+
+                let mut len_buf = [0u8; 2];
+                source.read_exact(&mut len_buf)
+                    .map_err(|e| format!("Failed to read length for sprite {} at {}: {}", sprite_id, source_address, e))?;
+                let length = u16::from_le_bytes(len_buf) as usize;
+
+                if source_address as u64 + 5 + length as u64 > source_len {
+                    bad_addresses += 1;
+                    new_addresses.push(0u32);
+                    continue;
+                }
+
+                let mut data = vec![0u8; length];
+                if length > 0 {
+                    source.read_exact(&mut data)
+                        .map_err(|e| format!("Failed to read data for sprite {} at {}: {}", sprite_id, source_address, e))?;
+                }
+
+                new_addresses.push(sprite_address(current_position)?);
+                dest.write_all(&rgb)
                     .map_err(|e| format!("Failed to write RGB header: {}", e))?;
-
-                let length = mod_sprite.compressed_pixels.len();
-                dest.write_all(&(length as u16).to_le_bytes())
+                dest.write_all(&len_buf)
                     .map_err(|e| format!("Failed to write sprite length: {}", e))?;
-
-                dest.write_all(&mod_sprite.compressed_pixels)
+                dest.write_all(&data)
                     .map_err(|e| format!("Failed to write sprite data: {}", e))?;
 
                 current_position += 3 + 2 + length as u64;
             }
-        } else if source_address == 0 {
-            new_addresses.push(0u32);
-        } else {
-            if source_address as u64 + 5 > source_len {
-                bad_addresses += 1;
-                new_addresses.push(0u32);
-                continue;
-            }
-
-            source.seek(SeekFrom::Start(source_address as u64))
-                .map_err(|e| format!("Failed to seek to source sprite {}: {}", sprite_id, e))?;
-
-            let mut rgb = [0u8; 3];
-            source.read_exact(&mut rgb)
-                .map_err(|e| format!("Failed to read RGB header for sprite {} at {}: {}", sprite_id, source_address, e))?;
-
-            let mut len_buf = [0u8; 2];
-            source.read_exact(&mut len_buf)
-                .map_err(|e| format!("Failed to read length for sprite {} at {}: {}", sprite_id, source_address, e))?;
-            let length = u16::from_le_bytes(len_buf) as usize;
-
-            if source_address as u64 + 5 + length as u64 > source_len {
-                bad_addresses += 1;
-                new_addresses.push(0u32);
-                continue;
-            }
-
-            let mut data = vec![0u8; length];
-            if length > 0 {
-                source.read_exact(&mut data)
-                    .map_err(|e| format!("Failed to read data for sprite {} at {}: {}", sprite_id, source_address, e))?;
-            }
-
-            new_addresses.push(current_position as u32);
-            dest.write_all(&rgb)
-                .map_err(|e| format!("Failed to write RGB header: {}", e))?;
-            dest.write_all(&len_buf)
-                .map_err(|e| format!("Failed to write sprite length: {}", e))?;
-            dest.write_all(&data)
-                .map_err(|e| format!("Failed to write sprite data: {}", e))?;
-
-            current_position += 3 + 2 + length as u64;
         }
-    }
 
-    if bad_addresses > 0 {
-        eprintln!(
-            "WARNING: {} source sprite(s) in '{}' had out-of-range/corrupt addresses and were written empty (header claims {} sprites, file is {} bytes)",
-            bad_addresses, source_path, sprite_count, source_len
-        );
-    }
+        if bad_addresses > 0 {
+            eprintln!(
+                "WARNING: {} source sprite(s) in '{}' had out-of-range/corrupt addresses and were written empty (header claims {} sprites, file is {} bytes)",
+                bad_addresses, source_path, sprite_count, source_len
+            );
+        }
 
-    dest.seek(SeekFrom::Start(header_size))
-        .map_err(|e| format!("Failed to seek to address table: {}", e))?;
+        dest.seek(SeekFrom::Start(header_size))
+            .map_err(|e| format!("Failed to seek to address table: {}", e))?;
 
-    for address in new_addresses {
-        dest.write_all(&address.to_le_bytes())
-            .map_err(|e| format!("Failed to write sprite address: {}", e))?;
-    }
+        for address in new_addresses {
+            dest.write_all(&address.to_le_bytes())
+                .map_err(|e| format!("Failed to write sprite address: {}", e))?;
+        }
 
-    dest.flush()
-        .map_err(|e| format!("Failed to flush dest file: {}", e))?;
-
-    drop(source);
-    drop(dest);
-
-    if same_file {
-        std::fs::remove_file(dest_path)
-            .map_err(|e| format!("Failed to remove original file: {}", e))?;
-        std::fs::rename(&temp_path, dest_path)
-            .map_err(|e| format!("Failed to rename temp file: {}", e))?;
-    }
-
-    Ok(())
+        Ok(())
+    })
 }

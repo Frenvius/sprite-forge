@@ -2,7 +2,7 @@
 pub enum Value<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
-    Fixed,
+    Fixed(&'a [u8]),
 }
 
 impl<'a> Value<'a> {
@@ -52,12 +52,12 @@ impl<'a> Message<'a> {
             let key = read_varint(&mut data)?;
             let value = match key & 7 {
                 0 => Value::Varint(read_varint(&mut data)?),
-                1 => take(&mut data, 8).map(|_| Value::Fixed)?,
+                1 => Value::Fixed(take(&mut data, 8)?),
                 2 => {
                     let len = read_varint(&mut data)?;
                     Value::Bytes(take(&mut data, len)?)
                 }
-                5 => take(&mut data, 4).map(|_| Value::Fixed)?,
+                5 => Value::Fixed(take(&mut data, 4)?),
                 wire_type => return Err(format!("unsupported wire type {} in appearances data", wire_type)),
             };
             fields.push((key >> 3, value));
@@ -78,28 +78,52 @@ pub fn append_numbers(value: Value, out: &mut Vec<u32>) -> Result<(), String> {
                 out.push(read_varint(&mut packed)? as u32);
             }
         }
-        Value::Fixed => {}
+        Value::Fixed(_) => {}
     }
     Ok(())
 }
 
+fn push_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+pub fn push_number(out: &mut Vec<u8>, field: u64, value: u64) {
+    push_varint(out, field << 3);
+    push_varint(out, value);
+}
+
+pub fn push_bytes(out: &mut Vec<u8>, field: u64, content: &[u8]) {
+    push_varint(out, field << 3 | 2);
+    push_varint(out, content.len() as u64);
+    out.extend_from_slice(content);
+}
+
+pub fn push_value(out: &mut Vec<u8>, field: u64, value: Value) {
+    match value {
+        Value::Varint(number) => push_number(out, field, number),
+        Value::Bytes(content) => push_bytes(out, field, content),
+        Value::Fixed(content) => {
+            push_varint(out, field << 3 | if content.len() == 8 { 1 } else { 5 });
+            out.extend_from_slice(content);
+        }
+    }
+}
+
 #[cfg(test)]
 pub mod encoding {
-    fn varint(mut value: u64) -> Vec<u8> {
+    pub fn number(field: u64, value: u64) -> Vec<u8> {
         let mut out = Vec::new();
-        while value >= 0x80 {
-            out.push(value as u8 | 0x80);
-            value >>= 7;
-        }
-        out.push(value as u8);
+        super::push_number(&mut out, field, value);
         out
     }
 
-    pub fn number(field: u64, value: u64) -> Vec<u8> {
-        [varint(field << 3), varint(value)].concat()
-    }
-
     pub fn bytes(field: u64, content: &[u8]) -> Vec<u8> {
-        [varint(field << 3 | 2), varint(content.len() as u64), content.to_vec()].concat()
+        let mut out = Vec::new();
+        super::push_bytes(&mut out, field, content);
+        out
     }
 }

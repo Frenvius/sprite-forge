@@ -1,9 +1,9 @@
 use std::fs;
-use std::io::{BufWriter, Cursor, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use lzma_rs::decompress::{Options, UnpackedSize};
+use lzma_rust2::{LzmaOptions, LzmaReader, LzmaWriter};
 use rayon::prelude::*;
 use sha1::{Digest, Sha1};
 
@@ -14,15 +14,29 @@ const TILE_SIZE: usize = 32;
 const TILES_PER_SIDE: usize = SHEET_SIZE / TILE_SIZE;
 const SHEET_MAGIC: [u8; 5] = [0x70, 0x0A, 0xFA, 0x80, 0x24];
 const TRANSPARENT_BGR: [u8; 3] = [0xFF, 0x00, 0xFF];
+const NEAREST_VISIBLE_BGR: [u8; 3] = [0xFF, 0x00, 0xFE];
 const CONVERSION_REVISION: u32 = 1;
 const SHEETS_PER_BATCH: usize = 128;
 const MAX_CACHED_CLIENTS: usize = 3;
 
+const SPRITE_TYPES: u32 = 36;
+
+const SHEET_HEADER_SIZE: usize = 32;
+const LZMA_HEADER_SIZE: usize = 13;
+const LZMA_PROPERTIES: u8 = 0x5D;
+const LZMA_CLIENT_DICTIONARY: u32 = 1 << 25;
+const LZMA_DICTIONARY: u32 = 1 << 20;
+const LZMA_PRESET: u32 = 6;
+
+const BITMAP_HEADER_SIZE: usize = 122;
+const BITMAP_SIZE: usize = BITMAP_HEADER_SIZE + SHEET_SIZE * SHEET_SIZE * 4;
+const BITMAP_SIZE_LIMIT: u64 = BITMAP_SIZE as u64 * 2;
+
 const SPR_HEADER_SIZE: u64 = 8;
 const SPR_COLOR_KEY: [u8; 3] = [0xFF, 0x00, 0xFF];
 
-struct Sheet {
-    file: String,
+pub struct Sheet {
+    pub file: String,
     first_id: u32,
     last_id: u32,
     width: u8,
@@ -37,6 +51,15 @@ impl Sheet {
 
     fn tiles_per_sprite(&self) -> u32 {
         self.width as u32 * self.height as u32
+    }
+
+    fn end_tile(&self) -> u32 {
+        self.first_tile + self.sprite_count() * self.tiles_per_sprite()
+    }
+
+    fn tile_cell(&self, tile_id: u32) -> (usize, usize) {
+        let index = tile_id - self.first_tile;
+        sheet_cell((self.width, self.height), index / self.tiles_per_sprite(), index % self.tiles_per_sprite())
     }
 }
 
@@ -63,6 +86,25 @@ fn sprite_type_tiles(sprite_type: u32) -> Option<(u8, u8)> {
         _ => return None,
     };
     Some((SIDES[width as usize], SIDES[height as usize]))
+}
+
+pub fn sprite_type_for(width: u8, height: u8) -> Option<(u32, (u8, u8))> {
+    (0..SPRITE_TYPES)
+        .filter_map(|sprite_type| Some((sprite_type, sprite_type_tiles(sprite_type)?)))
+        .filter(|(_, (w, h))| *w >= width && *h >= height)
+        .min_by_key(|(sprite_type, (w, h))| (*w as u32 * *h as u32, *sprite_type))
+}
+
+pub fn sprites_per_sheet((width, height): (u8, u8)) -> usize {
+    TILES_PER_SIDE * TILES_PER_SIDE / (width as usize * height as usize)
+}
+
+pub fn sheet_cell((width, height): (u8, u8), sprite: u32, tile: u32) -> (usize, usize) {
+    let (width, height, sprite, tile) = (width as usize, height as usize, sprite as usize, tile as usize);
+    let sprites_per_row = TILES_PER_SIDE / width;
+    let column = sprite % sprites_per_row * width + width - 1 - tile % width;
+    let row = sprite / sprites_per_row * height + height - 1 - tile / width;
+    (column, row)
 }
 
 impl SpriteLayout {
@@ -96,6 +138,31 @@ impl SpriteLayout {
         self.tile_count
     }
 
+    pub fn next_sprite_id(&self) -> u32 {
+        self.sheets.last().map_or(0, |sheet| sheet.last_id + 1)
+    }
+
+    pub fn sprite_with_tiles(&self, tiles: &[u32], size: (u8, u8)) -> Option<u32> {
+        let &first = tiles.first()?;
+        let after = self.sheets.partition_point(|sheet| sheet.first_tile <= first);
+        let sheet = &self.sheets[after.checked_sub(1)?];
+        let sequential = tiles.iter().enumerate().all(|(offset, &tile)| tile == first + offset as u32);
+        let aligned = first != 0 && first < sheet.end_tile() && (first - sheet.first_tile) % sheet.tiles_per_sprite() == 0;
+        (sequential && aligned && (sheet.width, sheet.height) == size)
+            .then(|| sheet.first_id + (first - sheet.first_tile) / sheet.tiles_per_sprite())
+    }
+
+    pub fn sheets_with_tiles<'a>(&'a self, tile_ids: &'a [u32]) -> impl Iterator<Item = (&'a Sheet, Vec<(u32, (usize, usize))>)> {
+        self.sheets.iter().filter_map(move |sheet| {
+            let cells: Vec<_> = tile_ids
+                .iter()
+                .filter(|&&id| id >= sheet.first_tile && id < sheet.end_tile())
+                .map(|&id| (id, sheet.tile_cell(id)))
+                .collect();
+            (!cells.is_empty()).then_some((sheet, cells))
+        })
+    }
+
     pub fn locate(&self, sprite_id: u32) -> Option<SpriteTiles> {
         let after = self.sheets.partition_point(|sheet| sheet.first_id <= sprite_id);
         let sheet = &self.sheets[after.checked_sub(1)?];
@@ -114,12 +181,94 @@ fn lzma_stream(file: &[u8]) -> Result<&[u8], String> {
     Ok(&after_magic[size_end + 1..])
 }
 
-fn decode_sheet(file: &[u8]) -> Result<Vec<u8>, String> {
-    let options = Options { unpacked_size: UnpackedSize::ReadHeaderButUseProvided(None), ..Default::default() };
-    let mut bitmap = Vec::with_capacity(SHEET_SIZE * SHEET_SIZE * 4 + 256);
-    lzma_rs::lzma_decompress_with_options(&mut Cursor::new(lzma_stream(file)?), &mut bitmap, &options)
-        .map_err(|e| format!("LZMA error: {:?}", e))?;
+pub fn decode_sheet(file: &[u8]) -> Result<Vec<u8>, String> {
+    let stream = lzma_stream(file)?;
+    let (&properties, _) = stream.split_first().ok_or("truncated sprite sheet")?;
+    let data = stream.get(LZMA_HEADER_SIZE..).ok_or("truncated sprite sheet")?;
+    let mut bitmap = Vec::with_capacity(BITMAP_SIZE + 1);
+    LzmaReader::new_with_props(data, u64::MAX, properties, LZMA_DICTIONARY, None)
+        .and_then(|reader| reader.take(BITMAP_SIZE_LIMIT).read_to_end(&mut bitmap))
+        .map_err(|e| format!("LZMA error: {}", e))?;
     bitmap_to_rgba(&bitmap)
+}
+
+fn bitmap_header() -> [u8; BITMAP_HEADER_SIZE] {
+    let mut header = [0u8; BITMAP_HEADER_SIZE];
+    header[..2].copy_from_slice(b"BM");
+    header[26] = 1;
+    header[28] = 32;
+    header[30] = 3;
+    let fields = [
+        (2, BITMAP_SIZE as u32),
+        (10, BITMAP_HEADER_SIZE as u32),
+        (14, BITMAP_HEADER_SIZE as u32 - 14),
+        (18, SHEET_SIZE as u32),
+        (22, SHEET_SIZE as u32),
+        (54, 0x00FF_0000),
+        (58, 0x0000_FF00),
+        (62, 0x0000_00FF),
+        (66, 0xFF00_0000),
+    ];
+    for (at, value) in fields {
+        header[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    header
+}
+
+fn rgba_to_bitmap(rgba: &[u8]) -> Vec<u8> {
+    let mut bitmap = Vec::with_capacity(BITMAP_SIZE);
+    bitmap.extend_from_slice(&bitmap_header());
+    for row in rgba.chunks_exact(SHEET_SIZE * 4).rev() {
+        for pixel in row.chunks_exact(4) {
+            let [b, g, r] = match [pixel[2], pixel[1], pixel[0]] {
+                _ if pixel[3] == 0 => TRANSPARENT_BGR,
+                TRANSPARENT_BGR => NEAREST_VISIBLE_BGR,
+                color => color,
+            };
+            bitmap.extend_from_slice(&[b, g, r, pixel[3]]);
+        }
+    }
+    bitmap
+}
+
+pub fn encode_sheet(rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let compress_error = |e: std::io::Error| format!("Failed to compress a sprite sheet: {}", e);
+    let options = LzmaOptions { dict_size: LZMA_DICTIONARY, ..LzmaOptions::with_preset(LZMA_PRESET) };
+    let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, true).map_err(compress_error)?;
+    writer.write_all(&rgba_to_bitmap(rgba)).map_err(compress_error)?;
+    let data = writer.finish().map_err(compress_error)?;
+
+    let mut size = Vec::new();
+    let mut remaining = data.len() + LZMA_HEADER_SIZE;
+    while remaining >= 0x80 {
+        size.push(remaining as u8 | 0x80);
+        remaining >>= 7;
+    }
+    size.push(remaining as u8);
+
+    let mut file = vec![0u8; SHEET_HEADER_SIZE - SHEET_MAGIC.len() - size.len()];
+    file.extend_from_slice(&SHEET_MAGIC);
+    file.extend_from_slice(&size);
+    file.push(LZMA_PROPERTIES);
+    file.extend_from_slice(&LZMA_CLIENT_DICTIONARY.to_le_bytes());
+    file.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    file.extend_from_slice(&data);
+    Ok(file)
+}
+
+pub fn blank_sheet() -> Vec<u8> {
+    vec![0u8; SHEET_SIZE * SHEET_SIZE * 4]
+}
+
+pub fn paint_tile(sheet: &mut [u8], (column, row): (usize, usize), tile: Option<&[u8]>) {
+    for y in 0..TILE_SIZE {
+        let start = ((row * TILE_SIZE + y) * SHEET_SIZE + column * TILE_SIZE) * 4;
+        let target = &mut sheet[start..start + TILE_SIZE * 4];
+        match tile {
+            Some(pixels) => target.copy_from_slice(&pixels[y * TILE_SIZE * 4..(y + 1) * TILE_SIZE * 4]),
+            None => target.fill(0),
+        }
+    }
 }
 
 fn bitmap_to_rgba(bitmap: &[u8]) -> Result<Vec<u8>, String> {
@@ -160,24 +309,17 @@ fn extract_tile(rgba: &[u8], column: usize, row: usize) -> Vec<u8> {
 }
 
 fn compress_sheet_tiles(rgba: &[u8], sheet: &Sheet) -> Vec<Vec<u8>> {
-    let (width, height) = (sheet.width as usize, sheet.height as usize);
-    let sprites_per_row = TILES_PER_SIDE / width;
-    let mut tiles = Vec::with_capacity((sheet.sprite_count() * sheet.tiles_per_sprite()) as usize);
-    for sprite in 0..sheet.sprite_count() as usize {
-        let left = sprite % sprites_per_row * width;
-        let top = sprite / sprites_per_row * height;
-        for h in 0..height {
-            for w in 0..width {
-                let tile = extract_tile(rgba, left + width - 1 - w, top + height - 1 - h);
-                let is_empty = tile.iter().all(|&b| b == 0);
-                tiles.push(if is_empty { Vec::new() } else { compress_to_rle(&tile, true) });
-            }
-        }
-    }
-    tiles
+    (sheet.first_tile..sheet.end_tile())
+        .map(|tile_id| {
+            let (column, row) = sheet.tile_cell(tile_id);
+            let tile = extract_tile(rgba, column, row);
+            let is_empty = tile.iter().all(|&b| b == 0);
+            if is_empty { Vec::new() } else { compress_to_rle(&tile, true) }
+        })
+        .collect()
 }
 
-fn cache_key(dir: &Path, layout: &SpriteLayout) -> Result<String, String> {
+pub fn cache_key(dir: &Path, layout: &SpriteLayout) -> Result<String, String> {
     let mut hasher = Sha1::new();
     hasher.update(CONVERSION_REVISION.to_le_bytes());
     for sheet in &layout.sheets {
@@ -269,7 +411,11 @@ pub fn ensure_converted_spr(
     let mut temp =
         tempfile::NamedTempFile::new_in(cache_dir).map_err(|e| format!("Failed to create the sprite cache: {}", e))?;
     write_converted_spr(dir, layout, &mut BufWriter::with_capacity(1 << 20, temp.as_file_mut()), &on_progress)?;
-    temp.persist(&cached).map_err(|e| format!("Failed to save the sprite cache: {}", e))?;
+    if let Err(e) = temp.persist(&cached) {
+        if !cached.is_file() {
+            return Err(format!("Failed to save the sprite cache: {}", e));
+        }
+    }
     prune_cache(cache_dir, &cached);
     Ok(cached)
 }
@@ -280,27 +426,52 @@ mod tests {
     use crate::spr_manager::{decompress_to_rgba, SprManager};
 
     fn sheet_file(paint: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
-        let mut bitmap = vec![0u8; 122];
-        bitmap[..2].copy_from_slice(b"BM");
-        bitmap[10] = 122;
-        bitmap[18..22].copy_from_slice(&(SHEET_SIZE as i32).to_le_bytes());
-        bitmap[22..26].copy_from_slice(&(SHEET_SIZE as i32).to_le_bytes());
-        bitmap[28] = 32;
-        for y in (0..SHEET_SIZE).rev() {
-            for x in 0..SHEET_SIZE {
-                let [r, g, b, a] = paint(x, y);
-                bitmap.extend_from_slice(&[b, g, r, a]);
-            }
+        let mut rgba = blank_sheet();
+        for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(&paint(index % SHEET_SIZE, index / SHEET_SIZE));
         }
-        let mut lzma = Vec::new();
-        lzma_rs::lzma_compress(&mut Cursor::new(bitmap), &mut lzma).unwrap();
-        lzma[5..13].copy_from_slice(&1234u64.to_le_bytes());
+        encode_sheet(&rgba).unwrap()
+    }
 
-        let mut file = vec![0u8; 24];
-        file.extend_from_slice(&SHEET_MAGIC);
-        file.extend_from_slice(&[0x80, 0x01]);
-        file.extend(lzma);
-        file
+    #[test]
+    fn encoded_sheet_has_the_client_header_and_survives_decoding() {
+        let paint = |x: usize, y: usize| match x {
+            0..100 => [x as u8, y as u8, 7, 255],
+            100 => [255, 0, 255, 255],
+            _ => [0; 4],
+        };
+        let file = sheet_file(paint);
+        assert_eq!(file[SHEET_HEADER_SIZE..SHEET_HEADER_SIZE + 5], [0x5D, 0, 0, 0, 2]);
+        assert_eq!(file[SHEET_HEADER_SIZE + 5..][..8], ((file.len() - 45) as u64).to_le_bytes());
+
+        let rgba = decode_sheet(&file).unwrap();
+        let at = |x: usize, y: usize| rgba[(y * SHEET_SIZE + x) * 4..][..4].to_vec();
+        assert_eq!((at(3, 5), at(99, 383), at(200, 5)), (vec![3, 5, 7, 255], vec![99, 127, 7, 255], vec![0; 4]));
+        assert_eq!(at(100, 5), [254, 0, 255, 255]);
+    }
+
+    #[test]
+    fn color_key_pixels_of_a_sheet_are_transparent() {
+        let mut bitmap = rgba_to_bitmap(&blank_sheet());
+        let last_row = BITMAP_SIZE - SHEET_SIZE * 4;
+        bitmap[last_row..last_row + 8].copy_from_slice(&[255, 0, 255, 255, 1, 2, 3, 255]);
+        assert_eq!(bitmap_to_rgba(&bitmap).unwrap()[..8], [0, 0, 0, 0, 3, 2, 1, 255]);
+    }
+
+    #[test]
+    fn sprites_are_found_by_their_tiles_and_sizes_fall_back_to_the_next_type() {
+        let mut layout = SpriteLayout::default();
+        layout.add_sheet("a".into(), 0, 0, 143).unwrap();
+        layout.add_sheet("b".into(), 3, 144, 179).unwrap();
+        layout.assign_tile_ids().unwrap();
+        assert_eq!(layout.sprite_with_tiles(&[149, 150, 151, 152], (2, 2)), Some(145));
+        assert_eq!(layout.sprite_with_tiles(&[150, 151, 152, 153], (2, 2)), None);
+        assert_eq!(layout.sprite_with_tiles(&[1], (1, 1)), Some(0));
+        assert_eq!(layout.next_sprite_id(), 180);
+
+        assert_eq!(sprite_type_for(2, 1), Some((2, (2, 1))));
+        assert_eq!(sprite_type_for(5, 1).map(|(_, size)| size), Some((6, 1)));
+        assert_eq!(sprite_type_for(13, 1), None);
     }
 
     #[test]
@@ -333,7 +504,6 @@ mod tests {
             (2, 0) => [10, 0, 0, 255],
             (3, 0) => [20, 0, 0, 255],
             (2, 1) => [30, 0, 0, 128],
-            (3, 1) => [255, 0, 255, 255],
             _ => [255, 0, 255, 0],
         };
         fs::write(dir.path().join("s.lzma"), sheet_file(paint)).unwrap();

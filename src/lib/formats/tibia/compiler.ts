@@ -512,62 +512,18 @@ export async function compileFiles(args: CompileFilesArgs): Promise<void> {
 		if (onProgress) onProgress('Capturing previous sprite state...', 1, 5);
 		const beforeSprites = await captureBeforeSprites(data, sprPath, modifiedSprites);
 
-		if (onProgress) onProgress('Writing DAT file...', 2, 5);
+		if (onProgress) onProgress('Updating SPR file...', 2, 5);
+		await Promise.all([datBackup, sprBackup]);
+		if (sprChanged) await updateSpritesInSpr(sprPath, data, modifiedSprites, data.spritesCount);
+
+		if (onProgress) onProgress('Writing DAT file...', 3, 5);
 		if (datChanged) {
-			await datBackup;
 			await compileDatFile(datPath, data);
 			await writeOtfiFile(datPath, data);
 		}
 
-		if (onProgress) onProgress('Updating SPR file...', 3, 5);
-		if (sprChanged) {
-			await sprBackup;
-			await updateSpritesInSpr(sprPath, data, modifiedSprites, data.spritesCount);
-		}
-
 		if (onProgress) onProgress('Creating version control commit...', 4, 5);
-		const commitMessage = `Compile: ${modifiedItems.size} items, ${modifiedSprites.size} sprites modified`;
-		try {
-			const itemEntries = new Map<
-				string,
-				{ id: number; category: ThingCategory; after: null | ThingType; before: null | ThingType }
-			>();
-			for (const [key, mod] of modifiedItems.entries()) {
-				const original = originalItems.get(key);
-				itemEntries.set(key, {
-					id: mod.id,
-					after: mod.data,
-					category: mod.category,
-					before: original ? original.data : null
-				});
-			}
-
-			const spriteEntries = new Map<
-				number,
-				{
-					after: null | { transparent: boolean; compressedPixels: Uint8Array };
-					before: null | { transparent: boolean; compressedPixels: Uint8Array };
-				}
-			>();
-			for (const [id, sprite] of modifiedSprites.entries()) {
-				const before = beforeSprites.get(id) ?? null;
-				const isAfterEmpty = !data.sprites.has(id) || sprite.isEmpty;
-				spriteEntries.set(id, {
-					before,
-					after: isAfterEmpty
-						? null
-						: { transparent: sprite.transparent, compressedPixels: sprite.compressedPixels ?? new Uint8Array(0) }
-				});
-			}
-
-			await createCommit({
-				items: itemEntries,
-				message: commitMessage,
-				sprites: spriteEntries
-			});
-		} catch (commitError) {
-			console.error('Compile succeeded but version history commit failed:', commitError);
-		}
+		await recordVersion({ data, datPath, beforeSprites, modifiedItems, originalItems, modifiedSprites });
 
 		if (onProgress) onProgress('Compile complete', 5, 5);
 
@@ -579,12 +535,46 @@ export async function compileFiles(args: CompileFilesArgs): Promise<void> {
 	}
 }
 
-async function captureBeforeSprites(
+type SpriteState = null | { transparent: boolean; compressedPixels: Uint8Array };
+
+export interface RecordVersionArgs extends Pick<CompileFilesArgs, 'data' | 'datPath' | 'modifiedItems' | 'originalItems'> {
+	modifiedSprites: Map<number, Sprite>;
+	beforeSprites: Map<number, SpriteState>;
+}
+
+export async function recordVersion(args: RecordVersionArgs): Promise<void> {
+	const { data, datPath, beforeSprites, modifiedItems, originalItems, modifiedSprites } = args;
+	try {
+		const items = new Map(
+			Array.from(modifiedItems, ([key, { id, category, data: after }]) => [
+				key,
+				{ id, after, category, before: originalItems.get(key)?.data ?? null }
+			])
+		);
+		const sprites = new Map(
+			Array.from(modifiedSprites, ([id, sprite]): [number, { after: SpriteState; before: SpriteState }] => {
+				const isEmpty = !data.sprites.has(id) || sprite.isEmpty;
+				const { transparent, compressedPixels = new Uint8Array(0) } = sprite;
+				return [id, { before: beforeSprites.get(id) ?? null, after: isEmpty ? null : { transparent, compressedPixels } }];
+			})
+		);
+		await createCommit({
+			items,
+			sprites,
+			project: datPath,
+			message: `Compile: ${modifiedItems.size} items, ${modifiedSprites.size} sprites modified`
+		});
+	} catch (error) {
+		console.error('Compile succeeded but version history commit failed:', error);
+	}
+}
+
+export async function captureBeforeSprites(
 	data: AssetData,
 	sprPath: string,
 	modifiedSprites: Map<number, Sprite>
-): Promise<Map<number, null | { transparent: boolean; compressedPixels: Uint8Array }>> {
-	const result = new Map<number, null | { transparent: boolean; compressedPixels: Uint8Array }>();
+): Promise<Map<number, SpriteState>> {
+	const result = new Map<number, SpriteState>();
 	if (modifiedSprites.size === 0) return result;
 
 	const ids = Array.from(modifiedSprites.keys()).filter((id) => id > 0 && id <= data.spritesCount);

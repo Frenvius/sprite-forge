@@ -28,6 +28,8 @@ mod sprite_protocol;
 
 pub mod client_assets;
 
+mod file_store;
+
 mod similarity;
 use similarity::{SpriteSignature, signature_compressed};
 
@@ -94,7 +96,9 @@ fn read_file_text(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn write_file_text(path: String, contents: String) -> Result<(), String> {
-    fs::write(&path, contents).map_err(|e| format!("Failed to write file {}: {}", path, e))
+    file_store::replace_file(&path, |file| {
+        std::io::Write::write_all(file, contents.as_bytes()).map_err(|e| format!("Failed to write file {}: {}", path, e))
+    })
 }
 
 #[tauri::command]
@@ -395,6 +399,8 @@ struct GeneralSettings {
     auto_play_animation: bool,
     #[serde(default = "default_true")]
     backup_on_save: bool,
+    #[serde(default = "default_backups_kept")]
+    backups_kept: u32,
     #[serde(default = "default_zoom")]
     default_zoom: u32,
     #[serde(default = "default_thumb_scale")]
@@ -405,6 +411,10 @@ fn default_thumb_scale() -> f32 {
     1.0
 }
 
+fn default_backups_kept() -> u32 {
+    5
+}
+
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
@@ -412,6 +422,7 @@ impl Default for GeneralSettings {
             list_amount_sprites: 100,
             auto_play_animation: false,
             backup_on_save: true,
+            backups_kept: default_backups_kept(),
             default_zoom: 2,
             list_thumb_scale: 1.0,
         }
@@ -574,34 +585,13 @@ fn set_general_settings(settings: GeneralSettings) -> Result<(), String> {
     save_config(config)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn backup_file(path: String) -> Result<(), String> {
-    let enabled = get_config()
-        .ok()
-        .and_then(|c| c.general_settings)
-        .map(|g| g.backup_on_save)
-        .unwrap_or(true);
-    if !enabled {
+    let settings = get_config().ok().and_then(|config| config.general_settings).unwrap_or_default();
+    if !settings.backup_on_save {
         return Ok(());
     }
-
-    let src = std::path::Path::new(&path);
-    if !src.exists() {
-        return Ok(());
-    }
-
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let file_name = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("backup");
-    let dest = src.with_file_name(format!("{}.{}.bak", file_name, millis));
-
-    fs::copy(src, &dest).map_err(|e| format!("Failed to back up {}: {}", path, e))?;
-    Ok(())
+    file_store::backup(&path, settings.backups_kept as usize)
 }
 
 #[tauri::command]
@@ -2784,6 +2774,7 @@ pub fn run() {
             client_assets::prepare_client_assets,
             client_assets::parse_appearances_bin,
             client_assets::classic_export::export_classic_spr,
+            client_assets::save::write_client_assets,
             search_things_bin,
             find_similar_bin,
             clear_dat_data,

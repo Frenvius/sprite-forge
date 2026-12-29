@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 
 import { log } from '~/lib/log';
+import { mergeOtfi } from './otfi';
 import { loadDatFile } from './datReader';
 import { SpriteReader } from './spriteReader';
 import { decodeDatResponse } from './datDecoder';
@@ -90,17 +91,19 @@ export async function writeOtfiFile(datPath: string, data: AssetData): Promise<v
 	const datName = slash >= 0 ? datPath.slice(slash + 1) : datPath;
 	const baseName = datName.replace(/\.dat$/i, '');
 	const sprName = (data.sprPath ?? '').replace(/^.*[\\/]/, '') || `${baseName}.spr`;
-	const contents = [
-		'DatSpr',
-		`  extended: ${data.extended}`,
-		`  transparency: ${data.transparency}`,
-		`  frame-durations: ${data.frameDurations}`,
-		`  frame-groups: ${data.frameGroups}`,
-		`  metadata-file: ${datName}`,
-		`  sprites-file: ${sprName}`,
-		''
-	].join('\n');
-	await invoke('write_file_text', { contents, path: `${dirWithSep}${baseName}.otfi` });
+	const path = `${dirWithSep}${baseName}.otfi`;
+	const existing = await invoke<string>('read_file_text', { path }).catch(() => '');
+	const contents = mergeOtfi(existing, {
+		'sprites-file': sprName,
+		'metadata-file': datName,
+		extended: String(data.extended),
+		transparency: String(data.transparency),
+		'frame-groups': String(data.frameGroups),
+		'frame-durations': String(data.frameDurations)
+	});
+	if (contents === existing) return;
+	await invoke('backup_file', { path });
+	await invoke('write_file_text', { path, contents });
 }
 
 function parseOtml(content: string): Record<string, string> {

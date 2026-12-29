@@ -1,8 +1,12 @@
+pub mod appearance_writer;
 pub mod appearances;
 pub mod classic_export;
 pub mod details;
 mod protobuf;
+pub mod save;
 pub mod sheets;
+pub mod sprite_allocator;
+pub mod tiles;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,8 +52,13 @@ impl Catalog {
     pub fn open(catalog_path: &str) -> Result<Self, String> {
         let path = Path::new(catalog_path);
         let content = fs::read(path).map_err(|e| format!("Failed to read {}: {}", catalog_path, e))?;
+        Self::parse(&content, path.parent().unwrap_or(Path::new(".")).to_path_buf())
+            .map_err(|e| format!("{}: {}", catalog_path, e))
+    }
+
+    pub fn parse(content: &[u8], dir: PathBuf) -> Result<Self, String> {
         let entries: Vec<CatalogEntry> =
-            serde_json::from_slice(&content).map_err(|e| format!("Invalid asset catalog {}: {}", catalog_path, e))?;
+            serde_json::from_slice(content).map_err(|e| format!("Invalid asset catalog: {}", e))?;
 
         let mut appearances_file = None;
         let mut layout = SpriteLayout::default();
@@ -65,7 +74,7 @@ impl Catalog {
         layout.assign_tile_ids()?;
 
         Ok(Self {
-            dir: path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            dir,
             appearances_file: appearances_file.ok_or("The asset catalog has no appearances entry")?,
             layout,
         })
@@ -173,13 +182,16 @@ pub fn parse_appearances_bin(catalog_path: String, dat_state: tauri::State<DatMa
     );
 
     let buffer = encode_appearances(&parsed);
-    dat_state.lock().map_err(|e| format!("Lock error: {}", e))?.store_data(
-        catalog_path,
+    let client_flags = parsed.details.iter().map(|entry| ((entry.category, entry.thing_id), entry.flags())).collect();
+    let mut manager = dat_state.lock().map_err(|e| format!("Lock error: {}", e))?;
+    manager.store_data(
+        catalog_path.clone(),
         parsed.items,
         parsed.outfits,
         parsed.effects,
         parsed.missiles,
     )?;
+    manager.store_client_flags(&catalog_path, client_flags);
     Ok(Response::new(buffer))
 }
 

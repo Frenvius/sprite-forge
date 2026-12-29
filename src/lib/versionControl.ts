@@ -20,6 +20,7 @@ export interface CommitSpriteEntry {
 export interface Commit {
 	hash: string;
 	message: string;
+	project?: string;
 	timestamp: number;
 	items: CommitItemEntry[];
 	sprites: CommitSpriteEntry[];
@@ -29,6 +30,7 @@ export interface Commit {
 export interface CommitLogEntry {
 	hash: string;
 	message: string;
+	project?: string;
 	timestamp: number;
 	itemCount: number;
 	spriteCount: number;
@@ -163,6 +165,7 @@ function encodeSpriteEntry(
 
 export interface CreateCommitInput {
 	message: string;
+	project: string;
 	items: Map<string, { id: number; category: ThingCategory; after: null | ThingType; before: null | ThingType }>;
 	sprites: Map<
 		number,
@@ -197,6 +200,7 @@ export async function createCommit(input: CreateCommitInput): Promise<Commit> {
 		items,
 		sprites,
 		timestamp,
+		project: input.project,
 		schema: SCHEMA_VERSION,
 		message: input.message
 	};
@@ -211,6 +215,7 @@ export async function createCommit(input: CreateCommitInput): Promise<Commit> {
 		hash,
 		timestamp,
 		message: input.message,
+		project: input.project,
 		itemCount: items.length,
 		spriteCount: sprites.length
 	});
@@ -278,6 +283,7 @@ export async function getCommitHistory(): Promise<CommitLog> {
 			recoveredOrphans.push({
 				hash: parsed.hash,
 				message: parsed.message,
+				project: parsed.project,
 				timestamp: parsed.timestamp,
 				itemCount: Array.isArray(parsed.items) ? parsed.items.length : 0,
 				spriteCount: Array.isArray(parsed.sprites) ? parsed.sprites.length : 0
@@ -309,6 +315,11 @@ export async function getCommitHistory(): Promise<CommitLog> {
 	return reconciled;
 }
 
+const normalizePath = (path: string): string => path.replace(/\\/g, '/').toLowerCase();
+
+export const belongsToProject = (commit: Pick<Commit, 'project'>, project: string): boolean =>
+	!!commit.project && normalizePath(commit.project) === normalizePath(project);
+
 export async function getCommitState(hash: string): Promise<null | Commit> {
 	await ensureSchema();
 	const commitPath = await getCommitPath(hash);
@@ -333,16 +344,21 @@ export function decodeCommitSpritePayload(entry: { transparent: boolean; compres
 	};
 }
 
-export async function cleanOldVersions(options: { keepLast?: number; olderThanDays?: number }): Promise<number> {
+export async function cleanOldVersions(options: {
+	keepLast?: number;
+	olderThanDays?: number;
+	appliesTo: (commit: CommitLogEntry) => boolean;
+}): Promise<number> {
 	await ensureSchema();
 	const log = await getCommitHistory();
+	const candidates = log.commits.filter(options.appliesTo);
 	const commitsToDelete: string[] = [];
 
 	const now = Date.now();
 	const msPerDay = 24 * 60 * 60 * 1000;
 
-	for (let i = 0; i < log.commits.length; i++) {
-		const commit = log.commits[i];
+	for (let i = 0; i < candidates.length; i++) {
+		const commit = candidates[i];
 		let shouldDelete = false;
 
 		if (options.keepLast !== undefined && i >= options.keepLast) {

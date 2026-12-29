@@ -11,6 +11,7 @@ TIBIA_FORMAT_CONFIG.properties = TIBIA_PROPERTY_SCHEMA;
 export const tibiaHandler: FormatHandler = {
 	id: 'tibia',
 	kind: 'folder',
+	convertible: true,
 	alphaChannel: false,
 	optimizerReadsDisk: true,
 	optimize: optimizeSprites,

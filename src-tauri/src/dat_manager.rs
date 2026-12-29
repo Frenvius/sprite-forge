@@ -62,7 +62,12 @@ pub fn pack_property_bits(thing: &ThingType) -> u64 {
     b
 }
 
+pub type ClientFlags = HashMap<(u8, u32), HashSet<u16>>;
+
+const CLIENT_FLAG_PREFIX: &str = "client:";
+
 pub struct DatData {
+    client_flags: ClientFlags,
     pub items: HashMap<u32, ThingType>,
     pub outfits: HashMap<u32, ThingType>,
     pub effects: HashMap<u32, ThingType>,
@@ -72,6 +77,7 @@ pub struct DatData {
 impl DatData {
     pub fn new() -> Self {
         Self {
+            client_flags: ClientFlags::new(),
             items: HashMap::new(),
             outfits: HashMap::new(),
             effects: HashMap::new(),
@@ -118,6 +124,12 @@ impl DatManager {
         Ok(())
     }
 
+    pub fn store_client_flags(&mut self, path: &str, client_flags: ClientFlags) {
+        if let Some(data) = self.files.get_mut(path) {
+            data.client_flags = client_flags;
+        }
+    }
+
     pub fn get_data(&self, path: &str) -> Option<&DatData> {
         self.files.get(path)
     }
@@ -128,6 +140,7 @@ impl DatManager {
 
     fn matches_criteria(
         thing: &ThingType,
+        client_flags: Option<&HashSet<u16>>,
         name: Option<&str>,
         properties: &HashMap<String, bool>,
         sprite_id: Option<u32>,
@@ -144,7 +157,10 @@ impl DatManager {
 
         for (prop_name, required) in properties {
             if *required {
-                let value = Self::get_property_value(thing, prop_name);
+                let value = match prop_name.strip_prefix(CLIENT_FLAG_PREFIX).and_then(|flag| flag.parse().ok()) {
+                    Some(flag) => client_flags.is_some_and(|flags| flags.contains(&flag)),
+                    None => Self::get_property_value(thing, prop_name),
+                };
                 if value != *required {
                     return false;
                 }
@@ -245,7 +261,8 @@ impl DatManager {
             let mut found_items: Vec<&ThingType> = Vec::new();
 
             for thing in collection.values() {
-                if Self::matches_criteria(thing, name, properties, sprite_id) {
+                let client_flags = dat_data.client_flags.get(&(category_val - 1, thing.id));
+                if Self::matches_criteria(thing, client_flags, name, properties, sprite_id) {
                     found_items.push(thing);
                 }
             }
