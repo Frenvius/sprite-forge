@@ -5,6 +5,30 @@ All notable changes to Sprite Forge are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-29
+
+### Added
+- Open, edit and save Tibia 12+ client assets, with their extra item details shown in the properties panel.
+- Convert projects between 12+ client assets and the classic 10.98 `.dat`/`.spr`, in both directions, with warnings about what does not carry over.
+- `items.otb` and `items.xml` now open and save together with 12+ client projects.
+- Canary servers: edit `items.xml` without an `items.otb`, with Canary's own attribute list, and keep the server's `appearances.dat` in step with the client when saving.
+- Undo and redo now restore an edit as a whole: objects, sprites and server items.
+- Sprite optimizer preview, so you can see the result before applying it.
+- Prompt to save or discard when leaving a project with changes that were not saved.
+- Setting for how many backups to keep per file.
+
+### Fixed
+- Saving `items.otb` no longer drops flags, descriptions and other data the editor does not show.
+- Server attributes now match the client version of the opened `items.otb`.
+- Saving no longer resets server items of objects you did not edit, and keeps changes made to `items.xml` in another program.
+- A failed save keeps the original files intact and your edits pending.
+- Edits in the properties panel are no longer lost when compiling, undoing or switching objects.
+- Sprites no longer look outdated after saving.
+- Keyboard shortcuts no longer change the project behind an open file dialog, and Ctrl+S works right after closing a dialog.
+
+### Performance
+- Faster file open and sprite optimizer.
+
 ## [0.4.1] - 2026-08-23
 
 ### Fixed

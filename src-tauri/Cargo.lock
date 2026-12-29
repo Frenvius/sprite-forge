@@ -4102,7 +4102,7 @@ dependencies = [
 
 [[package]]
 name = "sprite-forge"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "cocoa",
