@@ -68,6 +68,19 @@ describe('edit snapshots', () => {
 		expect(data.itemsCount).toBe(5);
 	});
 
+	test('undoing an edit keeps the server item linked after it', () => {
+		const data = project();
+		const before = captureEdit(data, { things: [item(102)] });
+		data.items.get(102)!.stackable = true;
+		completeEdit(data, before);
+		data.serverItems!.items.set(3, createServerItem(3, 102));
+		data.serverItems!.byClientId.set(102, [3]);
+
+		applyEdit(data, before, TIBIA_FORMAT_CONFIG);
+		expect(data.items.get(102)!.stackable).toBe(false);
+		expect(data.serverItems!.byClientId.get(102)).toEqual([3]);
+	});
+
 	test('undoing an import removes its objects, sprites and server items', () => {
 		const data = project();
 		const before = captureEdit(data, {});

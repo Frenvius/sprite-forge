@@ -139,7 +139,11 @@ export const applyEdit = (data: AssetData, snapshot: EditSnapshot, config: Forma
 
 	if (!data.serverItems) return;
 	for (const [id, item] of snapshot.serverItems) setOrDelete(data.serverItems.items, id, item ? structuredClone(item) : null);
-	for (const [id, linked] of snapshot.clientLinks) setOrDelete(data.serverItems.byClientId, id, linked ? [...linked] : null);
+	for (const [id, linked] of snapshot.clientLinks) {
+		const linkedElsewhere = (data.serverItems.byClientId.get(id) ?? []).filter((serverId) => !snapshot.serverItems.has(serverId));
+		const links = [...(linked ?? []), ...linkedElsewhere];
+		setOrDelete(data.serverItems.byClientId, id, links.length > 0 ? links : null);
+	}
 };
 
 const sameBytes = (a?: Uint8Array, b?: Uint8Array): boolean => {

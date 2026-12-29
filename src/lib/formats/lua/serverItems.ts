@@ -17,7 +17,7 @@ export interface ItemRow {
 const ARTICLE = 'article';
 const PLURAL = 'plural';
 
-const RESERVED = new Set(['serverId', 'nameXml', 'spriteHash', 'xmlAttributes']);
+const RESERVED = new Set(['serverId', 'nameXml', 'spriteHash', 'extraFlags', 'xmlAttributes', 'extraAttributes']);
 
 const coerceForField = (current: unknown, value: number | string | boolean): unknown => {
 	if (typeof current === 'boolean') {
@@ -85,7 +85,7 @@ export function buildServerItemData(
 		byClientId,
 		xmlExisted: false,
 		otbPath: sourcePath,
-		meta: { buildNumber: 0, majorVersion: 0, minorVersion: 0 }
+		meta: { buildNumber: 0, majorVersion: 0, minorVersion: 0, header: new Uint8Array(0) }
 	};
 }
 

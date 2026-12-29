@@ -40,27 +40,12 @@ export const tibiaHandler: FormatHandler = {
 	},
 
 	async compile(req) {
-		const {
-			data,
-			onProgress,
-			modifiedItems,
-			originalItems,
-			forceDatWrite,
-			autoSyncServer,
-			modifiedSprites,
-			modifiedServerIds,
-			confirmXmlRewrite
-		} = req;
+		const { data, onProgress, modifiedItems, originalItems, forceDatWrite, modifiedSprites } = req;
 		if (!data.datPath || !data.sprPath) {
 			throw new Error('No data or file paths available for compilation');
 		}
 
 		const datChanged = modifiedItems.size > 0 || modifiedSprites.size > 0 || !!forceDatWrite || !!data.isNew;
-		const hasOtb = !!data.otbPath && !!data.serverItems;
-		const serverChanged = hasOtb && (modifiedServerIds.size > 0 || (autoSyncServer && datChanged));
-
-		if (!datChanged && !serverChanged) return null;
-
 		if (datChanged) {
 			const { compileFiles } = await import('./compiler');
 			await compileFiles({
@@ -75,13 +60,7 @@ export const tibiaHandler: FormatHandler = {
 			});
 		}
 
-		let otbResult: null | { synced: number; created: number } = null;
-		if (hasOtb && (datChanged || serverChanged)) {
-			onProgress('Writing server items (OTB/XML)...', 1, 1);
-			const { compileServerItems } = await import('./otb');
-			otbResult = await compileServerItems(data, autoSyncServer, data.version.value, confirmXmlRewrite);
-		}
-
-		return otbResult;
+		const { saveServerItems } = await import('./otb');
+		return saveServerItems(req, datChanged);
 	}
 };

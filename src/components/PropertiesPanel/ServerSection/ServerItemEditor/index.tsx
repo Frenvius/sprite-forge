@@ -1,5 +1,7 @@
 import type { XmlAttr, ServerItem } from '~/lib/formats/tibia';
 
+import React from 'react';
+
 import { Input } from '~/components/ui/input';
 import { Label } from '~/components/ui/label';
 import { Switch } from '~/components/ui/switch';
@@ -14,17 +16,24 @@ import {
 	TYPE_OPTIONS,
 	SYNCED_FLAGS,
 	STACK_OPTIONS,
-	SYNCED_NUMBERS
+	SYNCED_NUMBERS,
+	MAX_ATTRIBUTE_VALUE
 } from '~/components/PropertiesPanel/ServerSection/constants';
 
 const labelCls = 'text-[11px] text-muted-foreground';
 const inputCls = 'h-7 text-xs';
 
-export const ServerItemEditor = ({ item, profile, autoSync, onChange }: ServerItemEditorProps) => {
+export const ServerItemEditor = ({ item, onLink, profile, autoSync, onChange }: ServerItemEditorProps) => {
+	const [clientIdInput, setClientIdInput] = React.useState<null | string>(null);
 	const set = (updates: Partial<ServerItem>) => onChange(item.serverId, updates);
 	const num = (v: string) => {
 		const n = parseInt(v, 10);
-		return Number.isNaN(n) ? 0 : n;
+		return Number.isNaN(n) ? 0 : Math.min(MAX_ATTRIBUTE_VALUE, Math.max(0, n));
+	};
+
+	const commitClientId = () => {
+		if (clientIdInput !== null && clientIdInput !== String(item.clientId)) onLink(item.serverId, num(clientIdInput));
+		setClientIdInput(null);
 	};
 
 	const attrs = item.xmlAttributes ?? [];
@@ -46,7 +55,7 @@ export const ServerItemEditor = ({ item, profile, autoSync, onChange }: ServerIt
 	};
 
 	const updateAttr = (index: number, value: string) => {
-		set({ xmlAttributes: attrs.map((a, i) => (i === index ? { ...a, value } : a)) });
+		set({ xmlAttributes: attrs.map((a, i) => (i === index ? { ...a, value, hasValue: undefined } : a)) });
 	};
 	const removeAttr = (index: number) => {
 		const next = attrs.filter((_, i) => i !== index);
@@ -75,9 +84,11 @@ export const ServerItemEditor = ({ item, profile, autoSync, onChange }: ServerIt
 					<Label className={labelCls}>Client</Label>
 					<Input
 						type="number"
-						value={item.clientId}
+						onBlur={commitClientId}
 						className="h-7 text-xs w-20"
-						onChange={(e) => set({ clientId: num(e.target.value) })}
+						value={clientIdInput ?? item.clientId}
+						onChange={(e) => setClientIdInput(e.target.value)}
+						onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
 					/>
 				</div>
 				<div className="space-y-1 flex-shrink-0">
@@ -174,7 +185,10 @@ export const ServerItemEditor = ({ item, profile, autoSync, onChange }: ServerIt
 						</div>
 						<div className="space-y-1">
 							<Label className={labelCls}>Stack Order</Label>
-							<Select value={String(item.stackOrder)} onValueChange={(v) => set({ stackOrder: num(v) })}>
+							<Select
+								value={String(item.stackOrder)}
+								onValueChange={(v) => set({ stackOrder: num(v), hasStackOrder: num(v) > 0 })}
+							>
 								<SelectTrigger className={inputCls}>
 									<SelectValue />
 								</SelectTrigger>

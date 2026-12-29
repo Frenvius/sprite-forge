@@ -1,8 +1,11 @@
 import type { ThingType, AssetData } from './types';
+import type { CompileResult, CompileRequest } from '../registry';
 
 import { invoke } from '@tauri-apps/api/core';
 
 import { log } from '~/lib/log';
+import { decodeOtb, encodeOtb } from './otbCodec';
+import { profileFitsOtb, deduceProfileId } from './otbVersion';
 
 export const SERVER_ITEM_TYPE = {
 	None: 0,
@@ -51,6 +54,7 @@ export interface ServerItem {
 	lightLevel: number;
 	lightColor: number;
 	stackOrder: number;
+	extraFlags: number;
 	unpassable: boolean;
 	pickupable: boolean;
 	ignoreLook: boolean;
@@ -59,8 +63,8 @@ export interface ServerItem {
 	canNotDecay: boolean;
 	isAnimation: boolean;
 	minimapColor: number;
-	maxReadChars: number;
 
+	maxReadChars: number;
 	spriteHash: number[];
 	hasElevation: boolean;
 	blockMissiles: boolean;
@@ -75,17 +79,17 @@ export interface ServerItem {
 	floorChangeSouth: boolean;
 	maxReadWriteChars: number;
 	xmlAttributes?: XmlAttr[];
+	extraAttributes: number[];
 	allowDistanceRead: boolean;
 }
 
-interface OtbFileRaw {
-	buildNumber: number;
+export interface OtbFileContents {
+	meta: OtbMeta;
 	items: ServerItem[];
-	majorVersion: number;
-	minorVersion: number;
 }
 
 export interface OtbMeta {
+	header: Uint8Array;
 	buildNumber: number;
 	majorVersion: number;
 	minorVersion: number;
@@ -107,16 +111,6 @@ export interface ServerItemData {
 
 const PROFILE_IDS = ['tfs0.3.6', 'tfs0.4', 'tfs0.5', 'tfs1.0', 'tfs1.1', 'tfs1.2', 'tfs1.4', 'tfs1.6'];
 const PROFILE_MARKER = /<!--\s*sprite-forge:\s*profile=([\w.]+)\s*-->/;
-
-export function deduceProfileId(minorVersion: number): string {
-	const v = minorVersion;
-	if (v >= 1100) return 'tfs1.6';
-	if (v >= 1090) return 'tfs1.2';
-	if (v >= 1031) return 'tfs1.1';
-	if (v >= 1000) return 'tfs1.0';
-	if (v >= 800) return 'tfs0.4';
-	return 'tfs0.3.6';
-}
 
 function profileCacheKey(otbPath: string): string {
 	return `sprite-forge-otb-profile:${otbPath}`;
@@ -147,118 +141,15 @@ interface ItemsXmlEntry {
 	attributes: XmlAttr[];
 }
 
-function decodeOtbResponse(buf: Uint8Array): OtbFileRaw {
-	const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-	let o = 0;
-	const majorVersion = view.getUint32(o, true);
-	o += 4;
-	const minorVersion = view.getUint32(o, true);
-	o += 4;
-	const buildNumber = view.getUint32(o, true);
-	o += 4;
-	const count = view.getUint32(o, true);
-	o += 4;
+const readOtb = async (path: string): Promise<OtbFileContents> => {
+	const response = await invoke<Uint8Array | ArrayBuffer>('read_otb_bin', { path });
+	return decodeOtb(response instanceof Uint8Array ? response : new Uint8Array(response));
+};
 
-	const decoder = new TextDecoder();
-	const items: ServerItem[] = new Array(count);
-	for (let i = 0; i < count; i++) {
-		const serverId = view.getUint16(o, true);
-		o += 2;
-		const clientId = view.getUint16(o, true);
-		o += 2;
-		const group = buf[o];
-		o += 1;
-		const flags = view.getUint32(o, true);
-		o += 4;
-		const groundSpeed = view.getUint16(o, true);
-		o += 2;
-		const lightLevel = view.getUint16(o, true);
-		o += 2;
-		const lightColor = view.getUint16(o, true);
-		o += 2;
-		const minimapColor = view.getUint16(o, true);
-		o += 2;
-		const maxReadChars = view.getUint16(o, true);
-		o += 2;
-		const maxReadWriteChars = view.getUint16(o, true);
-		o += 2;
-		const tradeAs = view.getUint16(o, true);
-		o += 2;
-		const stackOrder = buf[o];
-		o += 1;
-		const hashLen = buf[o];
-		o += 1;
-		const spriteHash = Array.from(buf.subarray(o, o + hashLen));
-		o += hashLen;
-		const nameLen = view.getUint16(o, true);
-		o += 2;
-		const name = nameLen ? decoder.decode(buf.subarray(o, o + nameLen)) : '';
-		o += nameLen;
-
-		items[i] = {
-			name,
-			tradeAs,
-			serverId,
-			clientId,
-			lightLevel,
-			lightColor,
-			stackOrder,
-			spriteHash,
-			type: group,
-			groundSpeed,
-			minimapColor,
-			maxReadChars,
-			maxReadWriteChars,
-			movable: !!(flags & (1 << 6)),
-			multiUse: !!(flags & (1 << 4)),
-			stackable: !!(flags & (1 << 7)),
-			readable: !!(flags & (1 << 14)),
-			hangable: !!(flags & (1 << 16)),
-			hookEast: !!(flags & (1 << 18)),
-			forceUse: !!(flags & (1 << 26)),
-			unpassable: !!(flags & (1 << 0)),
-			pickupable: !!(flags & (1 << 5)),
-			rotatable: !!(flags & (1 << 15)),
-			hookSouth: !!(flags & (1 << 17)),
-			ignoreLook: !!(flags & (1 << 23)),
-			fullGround: !!(flags & (1 << 25)),
-			hasElevation: !!(flags & (1 << 3)),
-			canNotDecay: !!(flags & (1 << 19)),
-			isAnimation: !!(flags & (1 << 24)),
-			blockMissiles: !!(flags & (1 << 1)),
-			hasStackOrder: !!(flags & (1 << 13)),
-			clientCharges: !!(flags & (1 << 22)),
-			blockPathfinder: !!(flags & (1 << 2)),
-			floorChangeDown: !!(flags & (1 << 8)),
-			floorChangeNorth: !!(flags & (1 << 9)),
-			floorChangeEast: !!(flags & (1 << 10)),
-			floorChangeWest: !!(flags & (1 << 12)),
-			floorChangeSouth: !!(flags & (1 << 11)),
-			allowDistanceRead: !!(flags & (1 << 20))
-		};
-	}
-
-	return { items, buildNumber, majorVersion, minorVersion };
-}
-
-export async function readOtbRaw(path: string): Promise<OtbFileRaw> {
-	const response = await invoke<Uint8Array | ArrayBuffer>('read_otb_file', { path });
-	const buf = response instanceof Uint8Array ? response : new Uint8Array(response);
-	return decodeOtbResponse(buf);
-}
-
-export async function writeOtbFile(path: string, meta: OtbMeta, items: ServerItem[]): Promise<void> {
+const writeOtb = async (path: string, meta: OtbMeta, items: ServerItem[]): Promise<void> => {
 	const sorted = [...items].sort((a, b) => a.serverId - b.serverId);
-	await invoke('write_otb_file', {
-		path,
-		data: {
-			items: sorted,
-			buildNumber: meta.buildNumber,
-			majorVersion: meta.majorVersion,
-			minorVersion: meta.minorVersion
-		}
-	});
-}
+	await invoke('write_otb_bin', encodeOtb(path, meta.header, sorted));
+};
 
 function parseAttributeElements(parent: Element): XmlAttr[] {
 	const out: XmlAttr[] = [];
@@ -324,60 +215,25 @@ export function parseItemsXml(text: string): Map<number, ItemsXmlEntry> {
 	return result;
 }
 
-export function buildServerItems(
-	otb: OtbFileRaw,
-	xml: null | Map<number, ItemsXmlEntry>,
-	otbPath: string,
-	xmlPath: string,
-	xmlExisted: boolean,
-	profileId: string,
-	xmlRaw?: string
-): ServerItemData {
-	const items = new Map<number, ServerItem>();
+const applyXmlEntry = (item: ServerItem, entry: undefined | ItemsXmlEntry): void => {
+	item.nameXml = entry?.nameXml;
+	item.article = entry?.article;
+	item.plural = entry?.plural;
+	item.xmlAttributes = entry?.attributes.length ? entry.attributes : undefined;
+};
+
+const linkByClientId = (items: Iterable<ServerItem>): Map<number, number[]> => {
 	const byClientId = new Map<number, number[]>();
-
-	for (const raw of otb.items) {
-		const item: ServerItem = { ...raw };
-		const x = xml?.get(raw.serverId);
-		if (x) {
-			item.nameXml = x.nameXml;
-			item.article = x.article;
-			item.plural = x.plural;
-			item.xmlAttributes = x.attributes.length > 0 ? x.attributes : undefined;
-		}
-		items.set(item.serverId, item);
-
-		const list = byClientId.get(item.clientId);
-		if (list) list.push(item.serverId);
-		else byClientId.set(item.clientId, [item.serverId]);
+	for (const { clientId, serverId } of items) {
+		const linked = byClientId.get(clientId);
+		if (linked) linked.push(serverId);
+		else byClientId.set(clientId, [serverId]);
 	}
+	return byClientId;
+};
 
-	let xmlOrphans: undefined | Map<number, ItemsXmlEntry>;
-	if (xml) {
-		for (const [id, entry] of xml) {
-			if (items.has(id)) continue;
-			if (!xmlOrphans) xmlOrphans = new Map();
-			xmlOrphans.set(id, entry);
-		}
-	}
-
-	return {
-		items,
-		xmlRaw,
-		otbPath,
-		xmlPath,
-		profileId,
-		xmlExisted,
-		byClientId,
-		xmlOrphans,
-		xmlOriginal: xml ?? undefined,
-		meta: {
-			buildNumber: otb.buildNumber,
-			majorVersion: otb.majorVersion,
-			minorVersion: otb.minorVersion
-		}
-	};
-}
+const entriesWithoutItem = (xml: Map<number, ItemsXmlEntry>, items: Map<number, ServerItem>): Map<number, ItemsXmlEntry> =>
+	new Map([...xml].filter(([id]) => !items.has(id)));
 
 function deriveXmlPath(otbPath: string): string {
 	const sep = otbPath.includes('\\') ? '\\' : '/';
@@ -385,29 +241,67 @@ function deriveXmlPath(otbPath: string): string {
 	return `${dir}items.xml`;
 }
 
-export async function loadServerItems(otbPath: string, xmlPath?: string): Promise<ServerItemData> {
-	const otb = await readOtbRaw(otbPath);
-	let xml: null | Map<number, ItemsXmlEntry> = null;
-	let xmlRaw: string | undefined;
-	let markerProfile: null | string = null;
+const fileExists = async (path: string): Promise<boolean> => {
+	const split = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
+	const [exists] = await invoke<boolean[]>('check_files_exist', { path: path.slice(0, split), filenames: [path.slice(split)] });
+	return exists ?? false;
+};
+
+const locateItemsXml = async (otbPath: string, xmlPath?: string): Promise<{ path: string; exists: boolean }> => {
+	const sibling = deriveXmlPath(otbPath);
+	if (xmlPath && (await fileExists(xmlPath).catch(() => false))) return { exists: true, path: xmlPath };
+	return { path: sibling, exists: await fileExists(sibling).catch(() => false) };
+};
+
+const readItemsXml = async (path: string): Promise<{ raw: string; entries: Map<number, ItemsXmlEntry> }> => {
+	const raw = await invoke<string>('read_file_text', { path });
+	return { raw, entries: parseItemsXml(raw) };
+};
+
+export async function loadServerItems(otbPath: string, requestedXmlPath?: string): Promise<ServerItemData> {
+	const { meta, items: otbItems } = await readOtb(otbPath);
+	const items = new Map(otbItems.map((item) => [item.serverId, item]));
+	const { path: xmlPath, exists: xmlExisted } = await locateItemsXml(otbPath, requestedXmlPath);
+
+	let xml: null | Awaited<ReturnType<typeof readItemsXml>> = null;
 	let xmlUnreadable = false;
-	const xmlExisted = !!xmlPath;
-	if (xmlPath) {
+	if (xmlExisted) {
 		try {
-			const text = await invoke<string>('read_file_text', { path: xmlPath });
-			xml = parseItemsXml(text);
-			xmlRaw = text;
-			const m = text.match(PROFILE_MARKER);
-			if (m && PROFILE_IDS.includes(m[1])) markerProfile = m[1];
+			xml = await readItemsXml(xmlPath);
 		} catch (err) {
 			log.error('Failed to read items.xml, it is left untouched on save', err);
 			xmlUnreadable = true;
 		}
 	}
-	const writeXmlPath = xmlPath ?? deriveXmlPath(otbPath);
-	const profileId = markerProfile ?? loadCachedProfile(otbPath) ?? deduceProfileId(otb.minorVersion);
-	return { ...buildServerItems(otb, xml, otbPath, writeXmlPath, xmlExisted, profileId, xmlRaw), xmlUnreadable };
+	if (xml) for (const item of items.values()) applyXmlEntry(item, xml.entries.get(item.serverId));
+
+	const marker = xml?.raw.match(PROFILE_MARKER)?.[1];
+	const markedProfile = marker && PROFILE_IDS.includes(marker) && profileFitsOtb(marker, meta.minorVersion) ? marker : null;
+
+	return {
+		meta,
+		items,
+		otbPath,
+		xmlPath,
+		xmlExisted,
+		xmlUnreadable,
+		xmlRaw: xml?.raw,
+		xmlOriginal: xml?.entries,
+		byClientId: linkByClientId(items.values()),
+		xmlOrphans: xml ? entriesWithoutItem(xml.entries, items) : undefined,
+		profileId: loadCachedProfile(otbPath) ?? markedProfile ?? deduceProfileId(meta.minorVersion)
+	};
 }
+
+export const openServerItems = async (paths?: { otbPath?: string; xmlPath?: string }): Promise<undefined | ServerItemData> => {
+	if (!paths?.otbPath) return undefined;
+	try {
+		return await loadServerItems(paths.otbPath, paths.xmlPath);
+	} catch (err) {
+		log.error('Failed to load items.otb', err);
+		return undefined;
+	}
+};
 
 export function createServerItem(serverId: number, clientId: number): ServerItem {
 	return {
@@ -417,6 +311,7 @@ export function createServerItem(serverId: number, clientId: number): ServerItem
 		tradeAs: 0,
 		lightLevel: 0,
 		lightColor: 0,
+		extraFlags: 0,
 		movable: false,
 		groundSpeed: 0,
 		spriteHash: [],
@@ -437,6 +332,7 @@ export function createServerItem(serverId: number, clientId: number): ServerItem
 		canNotDecay: false,
 		isAnimation: false,
 		hasElevation: false,
+		extraAttributes: [],
 		blockMissiles: false,
 		hasStackOrder: false,
 		clientCharges: false,
@@ -480,7 +376,6 @@ export function syncFromThingType(server: ServerItem, thing: ThingType, syncType
 	server.hookSouth = thing.isVertical;
 	server.hookEast = thing.isHorizontal;
 	server.ignoreLook = thing.ignoreLook;
-	server.allowDistanceRead = false;
 
 	if (clientVersion >= 1010) {
 		server.forceUse = thing.forceUse;
@@ -490,7 +385,6 @@ export function syncFromThingType(server: ServerItem, thing: ThingType, syncType
 		server.fullGround = false;
 	}
 
-	server.clientCharges = false;
 	server.isAnimation = thing.frames > 1;
 
 	server.lightLevel = thing.lightLevel;
@@ -533,11 +427,6 @@ export function createServerItemFromThing(thing: ThingType, serverId: number, cl
 	return item;
 }
 
-export interface OtbReconcileResult {
-	synced: number;
-	created: number;
-}
-
 export function thingHasSprites(thing: ThingType): boolean {
 	if ((thing.spriteIndex ?? []).some((id) => id > 0)) return true;
 	for (const g of thing.frameGroupsData ?? []) {
@@ -546,50 +435,62 @@ export function thingHasSprites(thing: ThingType): boolean {
 	return false;
 }
 
-export function reconcileServerItems(data: AssetData, autoSync: boolean, clientVersion: number): OtbReconcileResult {
-	const sd = data.serverItems;
-	if (!sd) return { synced: 0, created: 0 };
+const FIRST_SERVER_ID = 100;
+const LAST_SERVER_ID = 65535;
 
-	let maxServerId = 0;
-	for (const id of sd.items.keys()) if (id > maxServerId) maxServerId = id;
+export const serverIdAllocator = (serverItems: ServerItemData): (() => null | number) => {
+	let last = FIRST_SERVER_ID - 1;
+	for (const id of serverItems.items.keys()) if (id > last) last = id;
+	return () => (last < LAST_SERVER_ID ? ++last : null);
+};
 
-	let created = 0;
-	let synced = 0;
+export const reconcileServerItems = (
+	data: AssetData,
+	serverItems: ServerItemData,
+	editedClientIds: Set<number>
+): NonNullable<CompileResult> => {
+	const nextServerId = serverIdAllocator(serverItems);
+	const result = { synced: 0, created: 0, skipped: 0 };
 
 	for (const thing of data.items.values()) {
-		const serverIds = sd.byClientId.get(thing.id);
-		if (serverIds && serverIds.length > 0) {
-			if (autoSync) {
-				for (const sid of serverIds) {
-					const server = sd.items.get(sid);
-					if (server) {
-						syncFromThingType(server, thing, false, clientVersion);
-						synced++;
-					}
-				}
+		const linked = serverItems.byClientId.get(thing.id) ?? [];
+		if (linked.length === 0 && thingHasSprites(thing)) {
+			const serverId = nextServerId();
+			if (serverId === null) {
+				result.skipped++;
+				continue;
 			}
-		} else if (thingHasSprites(thing)) {
-			const newItem = createServerItemFromThing(thing, ++maxServerId, clientVersion);
-			sd.items.set(newItem.serverId, newItem);
-			sd.byClientId.set(thing.id, [newItem.serverId]);
-			created++;
+			serverItems.items.set(serverId, createServerItemFromThing(thing, serverId, data.version.value));
+			serverItems.byClientId.set(thing.id, [serverId]);
+			result.created++;
+		}
+		if (!editedClientIds.has(thing.id)) continue;
+		for (const serverId of linked) {
+			const server = serverItems.items.get(serverId);
+			if (!server) continue;
+			syncFromThingType(server, thing, false, data.version.value);
+			result.synced++;
 		}
 	}
 
-	return { synced, created };
-}
+	return result;
+};
 
 function escapeXml(value: string): string {
-	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+	return value
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/[\t\n\r]/g, (char) => `&#${char.charCodeAt(0)};`);
 }
 
-function hasXmlData(item: ServerItem): boolean {
-	return !!(
-		(item.nameXml && item.nameXml.length > 0) ||
-		(item.article && item.article.length > 0) ||
-		(item.plural && item.plural.length > 0) ||
-		(item.xmlAttributes && item.xmlAttributes.length > 0)
-	);
+function hasXmlData({ plural, nameXml, article, xmlAttributes }: ServerItem): boolean {
+	return !!(nameXml || article || plural || xmlAttributes?.length);
+}
+
+function hasEntryData({ plural, nameXml, article, attributes }: ItemsXmlEntry): boolean {
+	return !!(nameXml || article || plural || attributes.length);
 }
 
 function writeAttrs(attrs: XmlAttr[], indent: string): string {
@@ -654,10 +555,7 @@ function writeItemTag(start: ServerItem, end: null | ServerItem): string {
 
 function orphanToServerItem(id: number, entry: ItemsXmlEntry): ServerItem {
 	const item = createServerItem(id, 0);
-	item.nameXml = entry.nameXml;
-	item.article = entry.article;
-	item.plural = entry.plural;
-	item.xmlAttributes = entry.attributes.length > 0 ? entry.attributes : undefined;
+	applyXmlEntry(item, entry);
 	return item;
 }
 
@@ -788,19 +686,22 @@ export function patchItemsXml(
 	const spans = scanItemSpans(raw);
 	const covered = new Set<number>();
 	const edits: { end: number; text: string; start: number }[] = [];
+	const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+	const serialize = (items: ServerItem[]) => serializeItemRun(items).replace(/\n/g, newline);
 
 	for (const span of spans) {
 		if (span.ids.length === 0) continue;
 		for (const id of span.ids) covered.add(id);
 		const unchanged = span.ids.every((id) => {
-			const o = original.get(id);
-			const d = desired.get(id);
-			return !!o && !!d && d.sig === entrySigOf(o);
+			const before = original.get(id);
+			const after = desired.get(id);
+			if (!before) return false;
+			return after ? after.sig === entrySigOf(before) : !hasEntryData(before);
 		});
 		if (unchanged) continue;
 		const keep = span.ids.filter((id) => desired.has(id)).map((id) => desired.get(id)!.item);
 		const [a, b] = expandToLine(raw, span.start, span.end);
-		edits.push({ end: b, start: a, text: serializeItemRun(keep) });
+		edits.push({ end: b, start: a, text: serialize(keep) });
 	}
 
 	const fresh = [...desired.keys()].filter((id) => !covered.has(id)).sort((a, b) => a - b);
@@ -808,7 +709,7 @@ export function patchItemsXml(
 		const closeIdx = raw.lastIndexOf('</items>');
 		if (closeIdx === -1) return null;
 		const [a] = expandToLine(raw, closeIdx, closeIdx);
-		edits.push({ end: a, start: a, text: serializeItemRun(fresh.map((id) => desired.get(id)!.item)) });
+		edits.push({ end: a, start: a, text: serialize(fresh.map((id) => desired.get(id)!.item)) });
 	}
 
 	edits.sort((x, y) => x.start - y.start || x.end - y.end);
@@ -829,13 +730,13 @@ export function patchItemsXml(
 		} else {
 			const open = out.match(/<items[^>]*>/);
 			if (!open) return null;
-			out = out.replace(open[0], `${open[0]}\n\t${line}`);
+			out = out.replace(open[0], `${open[0]}${newline}\t${line}`);
 		}
 	}
 
 	try {
 		const reparsed = parseItemsXml(out);
-		if (reparsed.size !== desired.size) return null;
+		if ([...reparsed.values()].filter(hasEntryData).length !== desired.size) return null;
 		for (const [id, d] of desired) {
 			const e = reparsed.get(id);
 			if (!e || entrySigOf(e) !== d.sig) return null;
@@ -847,54 +748,66 @@ export function patchItemsXml(
 	return out;
 }
 
-export async function writeItemsXml(path: string, items: ServerItem[], profileId?: string): Promise<void> {
-	const content = serializeItemsXml(items, profileId);
-	await invoke('write_json_file', { path, content });
-}
+const mergeXmlFromDisk = async (sd: ServerItemData, path: string): Promise<void> => {
+	const { raw, entries } = await readItemsXml(path).catch((err) => {
+		throw new Error(`items.xml changed on disk and can no longer be read, so nothing was saved to it: ${String(err)}`);
+	});
+	if (raw === sd.xmlRaw) return;
 
-export async function compileServerItems(
-	data: AssetData,
-	autoSync: boolean,
-	clientVersion: number,
-	confirmXmlRewrite?: () => Promise<boolean>
-): Promise<OtbReconcileResult> {
-	const sd = data.serverItems;
-	if (!sd) return { synced: 0, created: 0 };
-
-	const result = reconcileServerItems(data, autoSync, clientVersion);
-
-	const items = Array.from(sd.items.values());
-	await invoke('backup_file', { path: sd.otbPath });
-	await writeOtbFile(sd.otbPath, sd.meta, items);
-	if (sd.xmlPath && !sd.xmlUnreadable && (sd.xmlExisted || items.some(hasXmlData))) {
-		let content: null | string = null;
-		if (sd.xmlRaw != null && sd.xmlOriginal) {
-			content = patchItemsXml(sd.xmlRaw, sd.xmlOriginal, sd.items, sd.xmlOrphans, sd.profileId);
-		}
-		if (content == null) {
-			if (sd.xmlExisted) {
-				const ok = confirmXmlRewrite ? await confirmXmlRewrite() : false;
-				if (!ok) return result;
-			}
-			const xmlItems = [...items];
-			if (sd.xmlOrphans) {
-				for (const [id, entry] of sd.xmlOrphans) {
-					if (sd.items.has(id)) continue;
-					xmlItems.push(orphanToServerItem(id, entry));
-				}
-			}
-			content = serializeItemsXml(xmlItems, sd.profileId, sd.xmlRaw?.match(XML_DECLARATION)?.[0]);
-		}
-		await invoke('backup_file', { path: sd.xmlPath });
-		await invoke('write_text_keeping_encoding', { content, path: sd.xmlPath });
-		sd.xmlRaw = content;
-		sd.xmlExisted = true;
-		try {
-			sd.xmlOriginal = parseItemsXml(content);
-		} catch {
-			sd.xmlOriginal = undefined;
-		}
+	for (const item of sd.items.values()) {
+		const loaded = sd.xmlOriginal?.get(item.serverId) ?? { attributes: [] };
+		if (xmlSignature(item) === entrySigOf(loaded)) applyXmlEntry(item, entries.get(item.serverId));
 	}
+	const removedHere = (id: number) => sd.xmlOriginal?.has(id) && !sd.xmlOrphans?.has(id);
+	sd.xmlOrphans = new Map([...entriesWithoutItem(entries, sd.items)].filter(([id]) => !removedHere(id)));
+	sd.xmlOriginal = entries;
+	sd.xmlExisted = true;
+	sd.xmlRaw = raw;
+};
+
+const itemsXmlContent = (sd: ServerItemData): null | string => {
+	if (sd.xmlRaw === undefined || !sd.xmlOriginal) return null;
+	const marksProfile = PROFILE_MARKER.test(sd.xmlRaw) || sd.profileId !== deduceProfileId(sd.meta.minorVersion);
+	return patchItemsXml(sd.xmlRaw, sd.xmlOriginal, sd.items, sd.xmlOrphans, marksProfile ? sd.profileId : undefined);
+};
+
+const writeItemsXml = async (sd: ServerItemData, path: string, confirmXmlRewrite?: () => Promise<boolean>): Promise<void> => {
+	let content = itemsXmlContent(sd);
+	if (content === null) {
+		if (sd.xmlExisted && !(await confirmXmlRewrite?.())) return;
+		const orphans = Array.from(sd.xmlOrphans ?? [], ([id, entry]) => orphanToServerItem(id, entry));
+		const declaration = sd.xmlRaw?.match(XML_DECLARATION)?.[0];
+		content = serializeItemsXml([...sd.items.values(), ...orphans], sd.profileId, declaration);
+	}
+	if (content === sd.xmlRaw) return;
+
+	await invoke('backup_file', { path });
+	await invoke('write_text_keeping_encoding', { path, content });
+	sd.xmlRaw = content;
+	sd.xmlExisted = true;
+	sd.xmlOriginal = parseItemsXml(content);
+};
+
+type ServerSaveRequest = Pick<
+	CompileRequest,
+	'data' | 'onProgress' | 'modifiedItems' | 'autoSyncServer' | 'modifiedServerIds' | 'confirmXmlRewrite'
+>;
+
+export const saveServerItems = async (request: ServerSaveRequest, clientChanged: boolean): Promise<CompileResult> => {
+	const { data, onProgress, modifiedItems, autoSyncServer, modifiedServerIds, confirmXmlRewrite } = request;
+	const sd = data.serverItems;
+	if (!sd || !data.otbPath || (!clientChanged && modifiedServerIds.size === 0)) return null;
+
+	onProgress('Writing server items (OTB/XML)...', 1, 1);
+	const xmlPath = sd.xmlUnreadable ? undefined : sd.xmlPath;
+	if (xmlPath && (await fileExists(xmlPath))) await mergeXmlFromDisk(sd, xmlPath);
+
+	const edited = Array.from(modifiedItems.values()).filter(({ category }) => category === 'item');
+	const result = reconcileServerItems(data, sd, new Set(autoSyncServer ? edited.map(({ id }) => id) : []));
+
+	await invoke('backup_file', { path: sd.otbPath });
+	await writeOtb(sd.otbPath, sd.meta, [...sd.items.values()]);
+	if (xmlPath && (sd.xmlExisted || [...sd.items.values()].some(hasXmlData))) await writeItemsXml(sd, xmlPath, confirmXmlRewrite);
 
 	return result;
-}
+};

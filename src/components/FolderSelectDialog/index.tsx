@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import React from 'react';
 import { X, Loader2, Package, FolderOpen, ChevronDown } from 'lucide-react';
 
 import { Toolbar } from './Toolbar';
 import { Sidebar } from './Sidebar';
 import { FileList } from './FileList';
 import { TibiaAssetPanel } from './TibiaAssetPanel';
+import { ServerItemsField } from './ServerItemsField';
 import { useFolderSelectDialog, type FolderSelectDialogProps } from '~/usecase/hooks/useFolderSelectDialog';
 
 export type { LoadOptions } from '~/usecase/hooks/useFolderSelectDialog';
@@ -13,10 +14,20 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 	const { pickExt, title: fallbackTitle = 'Select Folder' } = props;
 	const c = useFolderSelectDialog(props);
 	const title = c.dialogTitle ?? fallbackTitle;
-	const [otbPickerOpen, setOtbPickerOpen] = useState(false);
-	const [companionPickerOpen, setCompanionPickerOpen] = useState(false);
+	const [otbPickerOpen, setOtbPickerOpen] = React.useState(false);
+	const [companionPickerOpen, setCompanionPickerOpen] = React.useState(false);
 
 	if (!c.mounted) return null;
+
+	const opensClientAssets = !!c.activeHandler?.acceptsServerItems;
+	const serverItemsField = (
+		<ServerItemsField
+			serverOtb={c.serverOtb}
+			included={c.includeServer}
+			onIncludedChange={c.setIncludeServer}
+			onBrowse={() => setOtbPickerOpen(true)}
+		/>
+	);
 
 	const canBack = c.historyIndex > 0;
 	const canForward = c.historyIndex < c.historyLength - 1;
@@ -29,6 +40,7 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 					aria-modal="true"
 					aria-label={title}
 					onMouseDown={(e) => e.stopPropagation()}
+					data-state={c.closing ? 'closed' : 'open'}
 					className={'fb-dialog' + (c.closing ? ' fb-closing' : '')}
 				>
 					<header className="fb-titlebar">
@@ -79,23 +91,26 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 							onRowDoubleClick={c.onRowDoubleClick}
 							onToggleFavorite={(p) => c.toggleFavorite(p)}
 						/>
-						{c.assetMode && c.hasTibiaFiles && (
+						{c.assetMode && c.hasTibiaFiles && !opensClientAssets && (
 							<TibiaAssetPanel
 								info={c.assetInfo}
 								extended={c.extended}
-								serverOtb={c.serverOtb}
 								loading={c.assetLoading}
 								frameGroups={c.frameGroups}
 								transparency={c.transparency}
-								includeServer={c.includeServer}
 								onExtendedChange={c.setExtended}
 								onFrameGroupsChange={c.setFrameGroups}
 								onTransparencyChange={c.setTransparency}
 								improvedAnimations={c.improvedAnimations}
-								onBrowseOtb={() => setOtbPickerOpen(true)}
-								onIncludeServerChange={c.setIncludeServer}
 								onImprovedAnimationsChange={c.setImprovedAnimations}
-							/>
+							>
+								{serverItemsField}
+							</TibiaAssetPanel>
+						)}
+						{c.assetMode && opensClientAssets && (
+							<div className="fb-asset-panel">
+								<div className="fb-asset-scroll">{serverItemsField}</div>
+							</div>
 						)}
 						{c.assetMode && c.activeCompanion && (
 							<div className="fb-asset-panel">

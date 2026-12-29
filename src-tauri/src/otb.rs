@@ -1,11 +1,16 @@
 use std::fs;
-use std::path::PathBuf;
-use serde::{Serialize, Deserialize};
+use std::io::Write;
+
+use crate::dat_writer::{decode_legacy_string, encode_legacy_string};
+use crate::file_store::replace_file;
 
 const NODE_START: u8 = 0xFE;
 const NODE_END: u8 = 0xFF;
 const ESCAPE: u8 = 0xFD;
+const MAX_NODE_DEPTH: usize = 16;
 
+const MAGIC_LEN: usize = 4;
+const ROOT_FLAGS_LEN: usize = 4;
 const ROOT_ATTR_VERSION: u8 = 0x01;
 
 const ATTR_SERVER_ID: u8 = 0x10;
@@ -22,59 +27,34 @@ const ATTR_TRADE_AS: u8 = 0x2D;
 
 const GROUP_DEPRECATED: u8 = 14;
 
-#[derive(Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct OtbItem {
     pub server_id: u16,
     pub client_id: u16,
-    #[serde(rename = "type")]
     pub group: u8,
-
-    pub unpassable: bool,
-    pub block_missiles: bool,
-    pub block_pathfinder: bool,
-    pub has_elevation: bool,
-    pub multi_use: bool,
-    pub pickupable: bool,
-    pub movable: bool,
-    pub stackable: bool,
-    pub floor_change_down: bool,
-    pub floor_change_north: bool,
-    pub floor_change_east: bool,
-    pub floor_change_south: bool,
-    pub floor_change_west: bool,
-    pub has_stack_order: bool,
-    pub readable: bool,
-    pub rotatable: bool,
-    pub hangable: bool,
-    pub hook_south: bool,
-    pub hook_east: bool,
-    pub can_not_decay: bool,
-    pub allow_distance_read: bool,
-    pub client_charges: bool,
-    pub ignore_look: bool,
-    pub is_animation: bool,
-    pub full_ground: bool,
-    pub force_use: bool,
-
-    pub name: String,
+    pub flags: u32,
     pub ground_speed: u16,
     pub light_level: u16,
     pub light_color: u16,
     pub minimap_color: u16,
     pub max_read_chars: u16,
     pub max_read_write_chars: u16,
-    pub stack_order: u8,
     pub trade_as: u16,
+    pub stack_order: u8,
     pub sprite_hash: Vec<u8>,
+    pub name: String,
+    pub extra_attributes: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
+pub struct OtbVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub build: u32,
+}
+
 pub struct OtbFile {
-    pub major_version: u32,
-    pub minor_version: u32,
-    pub build_number: u32,
+    pub header: Vec<u8>,
     pub items: Vec<OtbItem>,
 }
 
@@ -84,7 +64,10 @@ struct Node {
     children: Vec<Node>,
 }
 
-fn parse_node(b: &[u8], pos: &mut usize) -> Result<Node, String> {
+fn parse_node(b: &[u8], pos: &mut usize, depth: usize) -> Result<Node, String> {
+    if depth > MAX_NODE_DEPTH {
+        return Err(format!("OTB nodes are nested too deep at offset {}", *pos));
+    }
     if *pos >= b.len() || b[*pos] != NODE_START {
         return Err(format!("Expected node start at offset {}", *pos));
     }
@@ -102,8 +85,7 @@ fn parse_node(b: &[u8], pos: &mut usize) -> Result<Node, String> {
         if *pos >= b.len() {
             return Err("Unexpected end of OTB inside node".to_string());
         }
-        let c = b[*pos];
-        match c {
+        match b[*pos] {
             ESCAPE => {
                 *pos += 1;
                 if *pos >= b.len() {
@@ -112,10 +94,7 @@ fn parse_node(b: &[u8], pos: &mut usize) -> Result<Node, String> {
                 data.push(b[*pos]);
                 *pos += 1;
             }
-            NODE_START => {
-                let child = parse_node(b, pos)?;
-                children.push(child);
-            }
+            NODE_START => children.push(parse_node(b, pos, depth + 1)?),
             NODE_END => {
                 *pos += 1;
                 break;
@@ -130,67 +109,55 @@ fn parse_node(b: &[u8], pos: &mut usize) -> Result<Node, String> {
     Ok(Node { type_byte, data, children })
 }
 
-fn rd_u16(d: &[u8], o: &mut usize) -> Result<u16, String> {
-    if *o + 2 > d.len() {
-        return Err("Attribute truncated (u16)".to_string());
-    }
-    let v = u16::from_le_bytes([d[*o], d[*o + 1]]);
-    *o += 2;
-    Ok(v)
+struct ByteReader<'a> {
+    data: &'a [u8],
+    pos: usize,
 }
 
-fn rd_u32(d: &[u8], o: &mut usize) -> Result<u32, String> {
-    if *o + 4 > d.len() {
-        return Err("Attribute truncated (u32)".to_string());
+impl<'a> ByteReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
     }
-    let v = u32::from_le_bytes([d[*o], d[*o + 1], d[*o + 2], d[*o + 3]]);
-    *o += 4;
-    Ok(v)
+
+    fn is_done(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
+        let end = self.pos.checked_add(len).filter(|&end| end <= self.data.len());
+        let end = end.ok_or_else(|| format!("OTB data ends early at offset {}", self.pos))?;
+        let bytes = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(bytes)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, String> {
+        self.take(2).map(u16_at)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+}
+
+fn u16_at(b: &[u8]) -> u16 {
+    u16::from_le_bytes([b[0], b[1]])
 }
 
 fn parse_item(node: &Node) -> Result<OtbItem, String> {
-    let d = &node.data;
-    let mut o = 0usize;
-    let flags = rd_u32(d, &mut o)?;
+    let mut r = ByteReader::new(&node.data);
+    let mut item = OtbItem { group: node.type_byte, flags: r.u32()?, ..OtbItem::default() };
 
-    let mut item = OtbItem::default();
-    item.group = node.type_byte;
-
-    item.unpassable = flags & (1 << 0) != 0;
-    item.block_missiles = flags & (1 << 1) != 0;
-    item.block_pathfinder = flags & (1 << 2) != 0;
-    item.has_elevation = flags & (1 << 3) != 0;
-    item.multi_use = flags & (1 << 4) != 0;
-    item.pickupable = flags & (1 << 5) != 0;
-    item.movable = flags & (1 << 6) != 0;
-    item.stackable = flags & (1 << 7) != 0;
-    item.floor_change_down = flags & (1 << 8) != 0;
-    item.floor_change_north = flags & (1 << 9) != 0;
-    item.floor_change_east = flags & (1 << 10) != 0;
-    item.floor_change_south = flags & (1 << 11) != 0;
-    item.floor_change_west = flags & (1 << 12) != 0;
-    item.has_stack_order = flags & (1 << 13) != 0;
-    item.readable = flags & (1 << 14) != 0;
-    item.rotatable = flags & (1 << 15) != 0;
-    item.hangable = flags & (1 << 16) != 0;
-    item.hook_south = flags & (1 << 17) != 0;
-    item.hook_east = flags & (1 << 18) != 0;
-    item.can_not_decay = flags & (1 << 19) != 0;
-    item.allow_distance_read = flags & (1 << 20) != 0;
-    item.client_charges = flags & (1 << 22) != 0;
-    item.ignore_look = flags & (1 << 23) != 0;
-    item.is_animation = flags & (1 << 24) != 0;
-    item.full_ground = flags & (1 << 25) != 0;
-    item.force_use = flags & (1 << 26) != 0;
-
-    while o < d.len() {
-        let attr = d[o];
-        o += 1;
-        let len = rd_u16(d, &mut o)? as usize;
-        if o + len > d.len() {
-            return Err(format!("Attribute 0x{:02X} value truncated", attr));
-        }
-        let value = &d[o..o + len];
+    while !r.is_done() {
+        let start = r.pos;
+        let attr = r.u8()?;
+        let len = r.u16()? as usize;
+        let value = r.take(len)?;
         let required = match attr {
             ATTR_SERVER_ID | ATTR_CLIENT_ID | ATTR_GROUND_SPEED | ATTR_MINIMAP_COLOR => 2,
             ATTR_MAX_READ_WRITE_CHARS | ATTR_MAX_READ_CHARS | ATTR_TRADE_AS => 2,
@@ -202,104 +169,72 @@ fn parse_item(node: &Node) -> Result<OtbItem, String> {
             return Err(format!("Attribute 0x{:02X} needs {} bytes, has {}", attr, required, len));
         }
         match attr {
-            ATTR_SERVER_ID => item.server_id = u16::from_le_bytes([value[0], value[1]]),
-            ATTR_CLIENT_ID => item.client_id = u16::from_le_bytes([value[0], value[1]]),
-            ATTR_GROUND_SPEED => item.ground_speed = u16::from_le_bytes([value[0], value[1]]),
-            ATTR_NAME => item.name = String::from_utf8_lossy(value).into_owned(),
+            ATTR_SERVER_ID => item.server_id = u16_at(value),
+            ATTR_CLIENT_ID => item.client_id = u16_at(value),
+            ATTR_GROUND_SPEED => item.ground_speed = u16_at(value),
+            ATTR_NAME => item.name = decode_legacy_string(value),
             ATTR_SPRITE_HASH => item.sprite_hash = value.to_vec(),
-            ATTR_MINIMAP_COLOR => item.minimap_color = u16::from_le_bytes([value[0], value[1]]),
-            ATTR_MAX_READ_WRITE_CHARS => item.max_read_write_chars = u16::from_le_bytes([value[0], value[1]]),
-            ATTR_MAX_READ_CHARS => item.max_read_chars = u16::from_le_bytes([value[0], value[1]]),
+            ATTR_MINIMAP_COLOR => item.minimap_color = u16_at(value),
+            ATTR_MAX_READ_WRITE_CHARS => item.max_read_write_chars = u16_at(value),
+            ATTR_MAX_READ_CHARS => item.max_read_chars = u16_at(value),
             ATTR_LIGHT => {
-                item.light_level = u16::from_le_bytes([value[0], value[1]]);
-                item.light_color = u16::from_le_bytes([value[2], value[3]]);
+                item.light_level = u16_at(value);
+                item.light_color = u16_at(&value[2..]);
             }
             ATTR_STACK_ORDER => item.stack_order = value[0],
-            ATTR_TRADE_AS => item.trade_as = u16::from_le_bytes([value[0], value[1]]),
-            _ => {}
+            ATTR_TRADE_AS => item.trade_as = u16_at(value),
+            _ => item.extra_attributes.extend_from_slice(&node.data[start..r.pos]),
         }
-        o += len;
-    }
-
-    if item.sprite_hash.is_empty() && item.group != GROUP_DEPRECATED {
-        item.sprite_hash = vec![0u8; 16];
     }
 
     Ok(item)
 }
 
 pub fn decode_otb(bytes: &[u8]) -> Result<OtbFile, String> {
-    if bytes.len() < 5 {
+    if bytes.len() <= MAGIC_LEN {
         return Err("OTB file too small".to_string());
     }
 
-    let mut pos = 4usize;
-    let root = parse_node(bytes, &mut pos)?;
+    let mut pos = MAGIC_LEN;
+    let root = parse_node(bytes, &mut pos, 0)?;
+    let mut header = bytes[..MAGIC_LEN].to_vec();
+    header.push(root.type_byte);
+    header.extend_from_slice(&root.data);
 
-    let mut file = OtbFile::default();
+    let items = root.children.iter().map(parse_item).collect::<Result<_, _>>()?;
+    Ok(OtbFile { header, items })
+}
 
-    let d = &root.data;
-    let mut o = 4usize.min(d.len());
-    if o < d.len() && d[o] == ROOT_ATTR_VERSION {
-        o += 1;
-        let len = rd_u16(d, &mut o)? as usize;
-        if len >= 12 && o + len <= d.len() {
-            file.major_version = rd_u32(d, &mut o)?;
-            file.minor_version = rd_u32(d, &mut o)?;
-            file.build_number = rd_u32(d, &mut o)?;
+fn read_version(header: &[u8]) -> OtbVersion {
+    let mut r = ByteReader::new(header);
+    let mut read = || {
+        r.take(MAGIC_LEN + 1 + ROOT_FLAGS_LEN)?;
+        if r.u8()? != ROOT_ATTR_VERSION || r.u16()? < 12 {
+            return Err("No OTB version".to_string());
         }
-    }
-
-    file.items.reserve(root.children.len());
-    for child in &root.children {
-        file.items.push(parse_item(child)?);
-    }
-
-    Ok(file)
+        Ok(OtbVersion { major: r.u32()?, minor: r.u32()?, build: r.u32()? })
+    };
+    read().unwrap_or_default()
 }
 
-fn pack_flags(it: &OtbItem) -> u32 {
-    let mut f = 0u32;
-    if it.unpassable { f |= 1 << 0; }
-    if it.block_missiles { f |= 1 << 1; }
-    if it.block_pathfinder { f |= 1 << 2; }
-    if it.has_elevation { f |= 1 << 3; }
-    if it.multi_use { f |= 1 << 4; }
-    if it.pickupable { f |= 1 << 5; }
-    if it.movable { f |= 1 << 6; }
-    if it.stackable { f |= 1 << 7; }
-    if it.floor_change_down { f |= 1 << 8; }
-    if it.floor_change_north { f |= 1 << 9; }
-    if it.floor_change_east { f |= 1 << 10; }
-    if it.floor_change_south { f |= 1 << 11; }
-    if it.floor_change_west { f |= 1 << 12; }
-    if it.has_stack_order { f |= 1 << 13; }
-    if it.readable { f |= 1 << 14; }
-    if it.rotatable { f |= 1 << 15; }
-    if it.hangable { f |= 1 << 16; }
-    if it.hook_south { f |= 1 << 17; }
-    if it.hook_east { f |= 1 << 18; }
-    if it.can_not_decay { f |= 1 << 19; }
-    if it.allow_distance_read { f |= 1 << 20; }
-    if it.client_charges { f |= 1 << 22; }
-    if it.ignore_look { f |= 1 << 23; }
-    if it.is_animation { f |= 1 << 24; }
-    if it.full_ground { f |= 1 << 25; }
-    if it.force_use { f |= 1 << 26; }
-    f
+fn push_sized(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
 }
 
-pub fn encode_otb_bin(f: &OtbFile) -> Vec<u8> {
-    let mut o = Vec::with_capacity(16 + f.items.len() * 40);
-    o.extend_from_slice(&f.major_version.to_le_bytes());
-    o.extend_from_slice(&f.minor_version.to_le_bytes());
-    o.extend_from_slice(&f.build_number.to_le_bytes());
-    o.extend_from_slice(&(f.items.len() as u32).to_le_bytes());
-    for it in &f.items {
+pub fn pack_otb(file: &OtbFile) -> Vec<u8> {
+    let version = read_version(&file.header);
+    let mut o = Vec::with_capacity(256 + file.items.len() * 64);
+    for value in [version.major, version.minor, version.build] {
+        o.extend_from_slice(&value.to_le_bytes());
+    }
+    push_sized(&mut o, &file.header);
+    o.extend_from_slice(&(file.items.len() as u32).to_le_bytes());
+    for it in &file.items {
         o.extend_from_slice(&it.server_id.to_le_bytes());
         o.extend_from_slice(&it.client_id.to_le_bytes());
         o.push(it.group);
-        o.extend_from_slice(&pack_flags(it).to_le_bytes());
+        o.extend_from_slice(&it.flags.to_le_bytes());
         o.extend_from_slice(&it.ground_speed.to_le_bytes());
         o.extend_from_slice(&it.light_level.to_le_bytes());
         o.extend_from_slice(&it.light_color.to_le_bytes());
@@ -308,241 +243,203 @@ pub fn encode_otb_bin(f: &OtbFile) -> Vec<u8> {
         o.extend_from_slice(&it.max_read_write_chars.to_le_bytes());
         o.extend_from_slice(&it.trade_as.to_le_bytes());
         o.push(it.stack_order);
-        o.push(it.sprite_hash.len().min(255) as u8);
-        o.extend_from_slice(&it.sprite_hash);
-        let nb = it.name.as_bytes();
-        o.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        o.extend_from_slice(nb);
+        push_sized(&mut o, &it.sprite_hash);
+        push_sized(&mut o, it.name.as_bytes());
+        push_sized(&mut o, &it.extra_attributes);
     }
     o
 }
 
-#[tauri::command]
-pub fn read_otb_file(path: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = fs::read(&path).map_err(|e| format!("Failed to read OTB {}: {}", path, e))?;
-    let file = decode_otb(&bytes)?;
-    Ok(tauri::ipc::Response::new(encode_otb_bin(&file)))
-}
-
-fn push_escaped(out: &mut Vec<u8>, b: u8) {
-    if b == NODE_START || b == NODE_END || b == ESCAPE {
-        out.push(ESCAPE);
+fn unpack_otb(r: &mut ByteReader) -> Result<OtbFile, String> {
+    let header_len = r.u32()? as usize;
+    let header = r.take(header_len)?.to_vec();
+    if header.len() <= MAGIC_LEN {
+        return Err("OTB header is missing".to_string());
     }
-    out.push(b);
+    let count = r.u32()? as usize;
+    let mut items = Vec::new();
+    for _ in 0..count {
+        let mut item = OtbItem {
+            server_id: r.u16()?,
+            client_id: r.u16()?,
+            group: r.u8()?,
+            flags: r.u32()?,
+            ground_speed: r.u16()?,
+            light_level: r.u16()?,
+            light_color: r.u16()?,
+            minimap_color: r.u16()?,
+            max_read_chars: r.u16()?,
+            max_read_write_chars: r.u16()?,
+            trade_as: r.u16()?,
+            stack_order: r.u8()?,
+            ..OtbItem::default()
+        };
+        let hash_len = r.u32()? as usize;
+        item.sprite_hash = r.take(hash_len)?.to_vec();
+        let name_len = r.u32()? as usize;
+        item.name = String::from_utf8_lossy(r.take(name_len)?).into_owned();
+        let extra_len = r.u32()? as usize;
+        item.extra_attributes = r.take(extra_len)?.to_vec();
+        items.push(item);
+    }
+    Ok(OtbFile { header, items })
 }
 
-fn write_u16(out: &mut Vec<u8>, v: u16) {
-    for b in v.to_le_bytes() {
-        push_escaped(out, b);
+fn push_escaped(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        if matches!(b, NODE_START | NODE_END | ESCAPE) {
+            out.push(ESCAPE);
+        }
+        out.push(b);
     }
 }
 
-fn write_u32(out: &mut Vec<u8>, v: u32) {
-    for b in v.to_le_bytes() {
-        push_escaped(out, b);
-    }
+fn write_prop(out: &mut Vec<u8>, attr: u8, value: &[u8]) -> Result<(), String> {
+    let len = u16::try_from(value.len()).map_err(|_| format!("Attribute 0x{:02X} is too long", attr))?;
+    push_escaped(out, &[attr]);
+    push_escaped(out, &len.to_le_bytes());
+    push_escaped(out, value);
+    Ok(())
 }
 
-fn write_prop(out: &mut Vec<u8>, attr: u8, value: &[u8]) {
-    push_escaped(out, attr);
-    write_u16(out, value.len() as u16);
-    for &b in value {
-        push_escaped(out, b);
-    }
-}
-
-fn build_flags(item: &OtbItem) -> u32 {
-    let mut f = 0u32;
-    if item.unpassable { f |= 1 << 0; }
-    if item.block_missiles { f |= 1 << 1; }
-    if item.block_pathfinder { f |= 1 << 2; }
-    if item.has_elevation { f |= 1 << 3; }
-    if item.multi_use { f |= 1 << 4; }
-    if item.pickupable { f |= 1 << 5; }
-    if item.movable { f |= 1 << 6; }
-    if item.stackable { f |= 1 << 7; }
-    if item.floor_change_down { f |= 1 << 8; }
-    if item.floor_change_north { f |= 1 << 9; }
-    if item.floor_change_east { f |= 1 << 10; }
-    if item.floor_change_south { f |= 1 << 11; }
-    if item.floor_change_west { f |= 1 << 12; }
-    if item.stack_order != 0 { f |= 1 << 13; }
-    if item.readable { f |= 1 << 14; }
-    if item.rotatable { f |= 1 << 15; }
-    if item.hangable { f |= 1 << 16; }
-    if item.hook_south { f |= 1 << 17; }
-    if item.hook_east { f |= 1 << 18; }
-    if item.can_not_decay { f |= 1 << 19; }
-    if item.allow_distance_read { f |= 1 << 20; }
-    if item.client_charges { f |= 1 << 22; }
-    if item.ignore_look { f |= 1 << 23; }
-    if item.is_animation { f |= 1 << 24; }
-    if item.full_ground { f |= 1 << 25; }
-    if item.force_use { f |= 1 << 26; }
-    f
-}
-
-fn write_item_node(out: &mut Vec<u8>, item: &OtbItem) {
+fn write_item_node(out: &mut Vec<u8>, item: &OtbItem) -> Result<(), String> {
     out.push(NODE_START);
-    push_escaped(out, item.group);
-    write_u32(out, build_flags(item));
+    push_escaped(out, &[item.group]);
+    push_escaped(out, &item.flags.to_le_bytes());
+    write_prop(out, ATTR_SERVER_ID, &item.server_id.to_le_bytes())?;
 
-    let deprecated = item.group == GROUP_DEPRECATED;
-
-    write_prop(out, ATTR_SERVER_ID, &item.server_id.to_le_bytes());
-
-    if !deprecated {
-        write_prop(out, ATTR_CLIENT_ID, &item.client_id.to_le_bytes());
-
-        let mut hash = item.sprite_hash.clone();
-        hash.resize(16, 0);
-        write_prop(out, ATTR_SPRITE_HASH, &hash);
-
-        if item.minimap_color != 0 {
-            write_prop(out, ATTR_MINIMAP_COLOR, &item.minimap_color.to_le_bytes());
+    if item.group != GROUP_DEPRECATED {
+        write_prop(out, ATTR_CLIENT_ID, &item.client_id.to_le_bytes())?;
+        if !item.sprite_hash.is_empty() {
+            write_prop(out, ATTR_SPRITE_HASH, &item.sprite_hash)?;
         }
-        if item.max_read_write_chars != 0 {
-            write_prop(out, ATTR_MAX_READ_WRITE_CHARS, &item.max_read_write_chars.to_le_bytes());
-        }
-        if item.max_read_chars != 0 {
-            write_prop(out, ATTR_MAX_READ_CHARS, &item.max_read_chars.to_le_bytes());
+        for (attr, value) in [
+            (ATTR_MINIMAP_COLOR, item.minimap_color),
+            (ATTR_MAX_READ_WRITE_CHARS, item.max_read_write_chars),
+            (ATTR_MAX_READ_CHARS, item.max_read_chars),
+            (ATTR_GROUND_SPEED, item.ground_speed),
+            (ATTR_TRADE_AS, item.trade_as),
+        ] {
+            if value != 0 {
+                write_prop(out, attr, &value.to_le_bytes())?;
+            }
         }
         if item.light_level != 0 || item.light_color != 0 {
-            let mut light = Vec::with_capacity(4);
-            light.extend_from_slice(&item.light_level.to_le_bytes());
-            light.extend_from_slice(&item.light_color.to_le_bytes());
-            write_prop(out, ATTR_LIGHT, &light);
-        }
-        if item.ground_speed != 0 {
-            write_prop(out, ATTR_GROUND_SPEED, &item.ground_speed.to_le_bytes());
+            let light = [item.light_level.to_le_bytes(), item.light_color.to_le_bytes()].concat();
+            write_prop(out, ATTR_LIGHT, &light)?;
         }
         if item.stack_order != 0 {
-            write_prop(out, ATTR_STACK_ORDER, &[item.stack_order]);
-        }
-        if item.trade_as != 0 {
-            write_prop(out, ATTR_TRADE_AS, &item.trade_as.to_le_bytes());
+            write_prop(out, ATTR_STACK_ORDER, &[item.stack_order])?;
         }
         if !item.name.is_empty() {
-            write_prop(out, ATTR_NAME, item.name.as_bytes());
+            write_prop(out, ATTR_NAME, &encode_legacy_string(&item.name))?;
         }
     }
 
+    push_escaped(out, &item.extra_attributes);
     out.push(NODE_END);
+    Ok(())
 }
 
-pub fn encode_otb(data: &OtbFile) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(data.items.len() * 40 + 256);
-
-    out.extend_from_slice(&0u32.to_le_bytes());
-
+pub fn encode_otb(file: &OtbFile) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(file.items.len() * 48 + 256);
+    let (magic, root) = file.header.split_at(MAGIC_LEN);
+    out.extend_from_slice(magic);
     out.push(NODE_START);
-    push_escaped(&mut out, 0);
-    write_u32(&mut out, 0);
-
-    let csd = format!(
-        "OTB {}.{}.{}",
-        data.major_version, data.minor_version, data.build_number
-    );
-    let mut prop = Vec::with_capacity(140);
-    prop.extend_from_slice(&data.major_version.to_le_bytes());
-    prop.extend_from_slice(&data.minor_version.to_le_bytes());
-    prop.extend_from_slice(&data.build_number.to_le_bytes());
-    let mut csd_bytes = csd.into_bytes();
-    csd_bytes.resize(128, 0);
-    prop.extend_from_slice(&csd_bytes);
-    write_prop(&mut out, ROOT_ATTR_VERSION, &prop);
-
-    for item in &data.items {
-        write_item_node(&mut out, item);
+    push_escaped(&mut out, root);
+    for item in &file.items {
+        write_item_node(&mut out, item)?;
     }
-
     out.push(NODE_END);
-    out
+    Ok(out)
 }
 
 #[tauri::command]
-pub fn write_otb_file(path: String, data: OtbFile) -> Result<(), String> {
-    let out = encode_otb(&data);
+pub fn read_otb_bin(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read OTB {}: {}", path, e))?;
+    Ok(tauri::ipc::Response::new(pack_otb(&decode_otb(&bytes)?)))
+}
 
-    let target = PathBuf::from(&path);
-    let parent = target.parent().ok_or_else(|| format!("Invalid path: {}", path))?;
-    let file_name = target
-        .file_name()
-        .ok_or_else(|| format!("Invalid path: {}", path))?
-        .to_string_lossy()
-        .into_owned();
-    let tmp = parent.join(format!(".{}.tmp", file_name));
-
-    fs::write(&tmp, &out).map_err(|e| format!("Failed to write temp OTB for {}: {}", path, e))?;
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed to commit OTB file {}: {}", path, e));
-    }
-
-    Ok(())
+#[tauri::command]
+pub fn write_otb_bin(request: tauri::ipc::Request) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(payload) = request.body() else {
+        return Err("write_otb_bin expects a raw binary payload".to_string());
+    };
+    let mut r = ByteReader::new(payload);
+    let path_len = r.u16()? as usize;
+    let path = String::from_utf8_lossy(r.take(path_len)?).into_owned();
+    let encoded = encode_otb(&unpack_otb(&mut r)?)?;
+    replace_file(&path, |file| file.write_all(&encoded).map_err(|e| format!("Failed to write OTB {}: {}", path, e)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn header() -> Vec<u8> {
+        let mut header = b"OTBI".to_vec();
+        header.push(0);
+        header.extend_from_slice(&[0, 0, 0, 0, ROOT_ATTR_VERSION, 24, 0]);
+        for value in [3u32, 65, 62] {
+            header.extend_from_slice(&value.to_le_bytes());
+        }
+        header.extend_from_slice(b"OTB 13.10 \xFE\xFF");
+        header
+    }
+
+    fn full_item() -> OtbItem {
+        OtbItem {
+            server_id: 0xFEFE,
+            client_id: 0xFFFD,
+            group: 1,
+            flags: 0xFFFF_FFFF,
+            ground_speed: 0xFDFE,
+            light_level: 5,
+            light_color: 215,
+            minimap_color: 42,
+            max_read_chars: 7,
+            max_read_write_chars: 8,
+            trade_as: 9,
+            stack_order: 3,
+            sprite_hash: (0..16u8).collect(),
+            name: "jalape\u{F1}o".to_string(),
+            extra_attributes: vec![0x2E, 1, 0, 0xFE, 0x13, 2, 0, b'h', 0xFF],
+        }
+    }
+
+    fn round_trip(items: Vec<OtbItem>) -> OtbFile {
+        decode_otb(&encode_otb(&OtbFile { header: header(), items }).unwrap()).unwrap()
+    }
+
     #[test]
-    fn round_trips_with_escape_bytes() {
-        let mut a = OtbItem::default();
-        a.server_id = 0xFEFE;
-        a.client_id = 0xFFFD;
-        a.group = SERVER_ITEM_TYPE_GROUND;
-        a.stackable = true;
-        a.movable = true;
-        a.force_use = true;
-        a.is_animation = true;
-        a.ground_speed = 0xFDFE;
-        a.light_level = 5;
-        a.light_color = 215;
-        a.minimap_color = 42;
-        a.stack_order = 3;
-        a.trade_as = 7;
-        a.name = "magic\u{00FD}coin".to_string();
-        a.sprite_hash = (0..16u8).collect();
+    fn known_and_unknown_data_survive_a_write_and_a_read() {
+        let decoded = round_trip(vec![full_item()]);
+        assert_eq!(decoded.header, header());
+        assert_eq!(decoded.items, vec![full_item()]);
+    }
 
-        let mut b = OtbItem::default();
-        b.server_id = 2;
-        b.group = 14;
-        b.client_id = 999;
+    #[test]
+    fn the_webview_payload_carries_every_field() {
+        let file = OtbFile { header: header(), items: vec![full_item(), OtbItem::default()] };
+        let packed = pack_otb(&file);
+        assert_eq!(packed[..12], [3, 0, 0, 0, 65, 0, 0, 0, 62, 0, 0, 0]);
 
-        let file = OtbFile {
-            major_version: 3,
-            minor_version: 860,
-            build_number: 1,
-            items: vec![a.clone(), b],
-        };
+        let unpacked = unpack_otb(&mut ByteReader::new(&packed[12..])).unwrap();
+        assert_eq!(unpacked.header, file.header);
+        assert_eq!(unpacked.items, file.items);
+        assert!(unpack_otb(&mut ByteReader::new(&packed[12..packed.len() - 1])).is_err());
+    }
 
-        let bytes = encode_otb(&file);
-        let decoded = decode_otb(&bytes).expect("decode");
+    #[test]
+    fn names_keep_their_bytes() {
+        let encoded = encode_otb(&OtbFile { header: header(), items: vec![full_item()] }).unwrap();
+        assert!(encoded.windows(9).any(|w| w == b"jalape\xF1o\x2E"));
+    }
 
-        assert_eq!(decoded.major_version, 3);
-        assert_eq!(decoded.minor_version, 860);
-        assert_eq!(decoded.items.len(), 2);
-
-        let da = &decoded.items[0];
-        assert_eq!(da.server_id, a.server_id);
-        assert_eq!(da.client_id, a.client_id);
-        assert_eq!(da.group, a.group);
-        assert!(da.stackable && da.movable && da.force_use && da.is_animation);
-        assert_eq!(da.ground_speed, a.ground_speed);
-        assert_eq!(da.light_level, 5);
-        assert_eq!(da.light_color, 215);
-        assert_eq!(da.minimap_color, 42);
-        assert_eq!(da.stack_order, 3);
-        assert!(da.has_stack_order);
-        assert_eq!(da.trade_as, 7);
-        assert_eq!(da.name, a.name);
-        assert_eq!(da.sprite_hash, a.sprite_hash);
-
-        let db = &decoded.items[1];
-        assert_eq!(db.server_id, 2);
-        assert_eq!(db.group, 14);
-        assert_eq!(db.client_id, 0);
+    #[test]
+    fn deprecated_items_keep_only_their_server_id() {
+        let decoded = round_trip(vec![OtbItem { server_id: 2, client_id: 999, group: GROUP_DEPRECATED, ..OtbItem::default() }]);
+        assert_eq!((decoded.items[0].server_id, decoded.items[0].client_id), (2, 0));
     }
 
     #[test]
@@ -556,5 +453,10 @@ mod tests {
         }
     }
 
-    const SERVER_ITEM_TYPE_GROUND: u8 = 1;
+    #[test]
+    fn endless_nesting_is_an_error() {
+        let mut bytes = vec![0; MAGIC_LEN];
+        bytes.extend(std::iter::repeat([NODE_START, 0]).take(200_000).flatten());
+        assert!(decode_otb(&bytes).is_err());
+    }
 }

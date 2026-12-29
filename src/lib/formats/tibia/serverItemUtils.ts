@@ -1,7 +1,7 @@
 import type { ThingType } from './types';
 import type { XmlAttr, ServerItem, ServerItemData } from './otb';
 
-import { createServerItem, SERVER_ITEM_TYPE, createServerItemFromThing } from './otb';
+import { createServerItem, SERVER_ITEM_TYPE, serverIdAllocator, createServerItemFromThing } from './otb';
 
 const highestServerId = (serverItems: ServerItemData): number => {
 	let highest = 0;
@@ -22,6 +22,7 @@ export function cloneServerItemForClient(source: ServerItem, serverId: number, c
 		serverId,
 		clientId,
 		spriteHash: [...source.spriteHash],
+		extraAttributes: [...source.extraAttributes],
 		xmlAttributes: source.xmlAttributes?.map(cloneXmlAttr)
 	};
 }
@@ -39,14 +40,15 @@ export function duplicateServerItemsForClient(
 	const sourceServerIds = serverItems.byClientId.get(sourceClientId) ?? [];
 	if (sourceServerIds.length === 0) return [];
 
-	let maxServerId = highestServerId(serverItems);
+	const nextServerId = serverIdAllocator(serverItems);
 
 	const newServerIds: number[] = [];
 	for (const sourceServerId of sourceServerIds) {
 		const source = serverItems.items.get(sourceServerId);
-		if (!source) continue;
+		const serverId = source ? nextServerId() : null;
+		if (!source || serverId === null) continue;
 
-		const duplicate = cloneServerItemForClient(source, ++maxServerId, targetClientId);
+		const duplicate = cloneServerItemForClient(source, serverId, targetClientId);
 		serverItems.items.set(duplicate.serverId, duplicate);
 		newServerIds.push(duplicate.serverId);
 	}
@@ -58,11 +60,26 @@ export function duplicateServerItemsForClient(
 	return newServerIds;
 }
 
-export function linkNewServerItem(serverItems: ServerItemData, thing: ThingType, clientVersion: number): void {
-	if (serverItems.byClientId.get(thing.id)?.length) return;
-	const created = createServerItemFromThing(thing, highestServerId(serverItems) + 1, clientVersion);
-	serverItems.items.set(created.serverId, created);
-	serverItems.byClientId.set(thing.id, [created.serverId]);
+export function linkNewServerItem(
+	serverItems: ServerItemData,
+	thing: ThingType,
+	clientVersion: number,
+	nextServerId = serverIdAllocator(serverItems)
+): boolean {
+	if (serverItems.byClientId.get(thing.id)?.length) return false;
+	const serverId = nextServerId();
+	if (serverId === null) return false;
+	serverItems.items.set(serverId, createServerItemFromThing(thing, serverId, clientVersion));
+	serverItems.byClientId.set(thing.id, [serverId]);
+	return true;
+}
+
+export function relinkServerItem(serverItems: ServerItemData, item: ServerItem, clientId: number): void {
+	const remaining = (serverItems.byClientId.get(item.clientId) ?? []).filter((id) => id !== item.serverId);
+	if (remaining.length > 0) serverItems.byClientId.set(item.clientId, remaining);
+	else serverItems.byClientId.delete(item.clientId);
+	serverItems.byClientId.set(clientId, [...(serverItems.byClientId.get(clientId) ?? []), item.serverId]);
+	item.clientId = clientId;
 }
 
 export function removeServerItemsForClients(serverItems: ServerItemData, clientIds: number[]): void {

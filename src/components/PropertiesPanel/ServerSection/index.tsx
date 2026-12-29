@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import React from 'react';
 import { Plus, Server } from 'lucide-react';
 
 import { Button } from '~/components/ui/button';
 import { Switch } from '~/components/ui/switch';
 import { type ServerSectionProps } from './types';
+import { useToast } from '~/usecase/hooks/useToast';
 import { ServerItemEditor } from './ServerItemEditor';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
 import { getServerProfile, getServerProfiles } from '~/lib/formats/tibia';
@@ -13,6 +14,7 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 	const {
 		data,
 		updateCounter,
+		linkServerItem,
 		autoSyncServer,
 		createServerItem,
 		updateServerItem,
@@ -20,7 +22,18 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 		setAutoSyncServer,
 		getServerItemsForClient
 	} = useAssetData();
-	const [collapsed, setCollapsed] = useState(false);
+	const [collapsed, setCollapsed] = React.useState(false);
+
+	const { toast } = useToast();
+
+	const linkToClient = (serverId: number, linkedClientId: number): boolean => {
+		const linked = linkServerItem(serverId, linkedClientId);
+		toast({
+			variant: linked ? 'default' : 'destructive',
+			title: linked ? `Server item ${serverId} now uses object ${linkedClientId}` : `There is no object with id ${linkedClientId}`
+		});
+		return linked;
+	};
 
 	if (!data?.serverItems) return null;
 
@@ -78,6 +91,7 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 								item={item}
 								profile={profile}
 								key={item.serverId}
+								onLink={linkToClient}
 								autoSync={autoSyncServer}
 								onChange={updateServerItem}
 							/>

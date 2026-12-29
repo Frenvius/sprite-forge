@@ -1,14 +1,20 @@
 import type { ServerItem } from '~/lib/formats/tibia';
 
 export const NO_ARTICLE = '__none__';
+export const MAX_ATTRIBUTE_VALUE = 65535;
 
 export const TYPE_OPTIONS = [
 	{ value: 0, label: 'None' },
 	{ value: 1, label: 'Ground' },
 	{ value: 2, label: 'Container' },
+	{ value: 6, label: 'Charges' },
+	{ value: 7, label: 'Teleport' },
+	{ value: 8, label: 'Magic Field' },
 	{ value: 11, label: 'Splash' },
 	{ value: 12, label: 'Fluid' },
-	{ value: 14, label: 'Deprecated' }
+	{ value: 13, label: 'Door' },
+	{ value: 14, label: 'Deprecated' },
+	{ value: 15, label: 'Podium' }
 ];
 
 export const STACK_OPTIONS = [

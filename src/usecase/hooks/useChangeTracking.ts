@@ -90,18 +90,6 @@ export const useChangeTracking = () => {
 		[publish]
 	);
 
-	const markServerItemsModified = React.useCallback(
-		(ids: Iterable<number>) => {
-			const serverIds = new Set(changesRef.current.serverIds);
-			for (const id of ids) {
-				serverIds.add(id);
-				baselinesRef.current.serverItems.delete(id);
-			}
-			publish({ ...changesRef.current, serverIds });
-		},
-		[publish]
-	);
-
 	const forgetServerChanges = React.useCallback(() => {
 		baselinesRef.current.serverItems.clear();
 		publish({ ...changesRef.current, serverIds: new Set() });
@@ -134,7 +122,6 @@ export const useChangeTracking = () => {
 		markDatDirty,
 		clearChanges,
 		pendingChanges,
-		forgetServerChanges,
-		markServerItemsModified
+		forgetServerChanges
 	};
 };

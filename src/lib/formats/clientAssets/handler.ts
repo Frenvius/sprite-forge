@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 import { CATALOG_FILE } from './constants';
 import { decodeAppearances } from './details';
+import { openServerItems } from '../tibia/otb';
 import { withSheetProgress } from './progress';
 import { compileClientAssets } from './compile';
 import { TIBIA_FORMAT_CONFIG } from '../tibia/types';
@@ -44,7 +45,7 @@ const toClientVersion = ({ version, versionLabel }: ClientAssets): ClientVersion
 	label: versionLabel ?? CLIENT_ASSETS_CONFIG.name
 });
 
-const loadClientAssets = async ({ filePath, onProgress }: LoadRequest): Promise<LoadResult> => {
+const loadClientAssets = async ({ otbPath, xmlPath, filePath, onProgress }: LoadRequest): Promise<LoadResult> => {
 	if (!filePath) throw new Error('No asset catalog selected');
 
 	onProgress?.('Reading asset catalog...', 0, 100);
@@ -54,9 +55,13 @@ const loadClientAssets = async ({ filePath, onProgress }: LoadRequest): Promise<
 	const response = await invoke<ArrayBuffer>('parse_appearances_bin', { catalogPath: filePath });
 	const appearances = decodeAppearances(new Uint8Array(response));
 
+	const serverItems = await openServerItems({ otbPath, xmlPath });
+
 	return {
 		formatConfig: CLIENT_ASSETS_CONFIG,
 		data: {
+			otbPath,
+			serverItems,
 			extended: true,
 			datPath: filePath,
 			frameGroups: true,
@@ -67,6 +72,7 @@ const loadClientAssets = async ({ filePath, onProgress }: LoadRequest): Promise<
 			items: appearances.items,
 			outfits: appearances.outfits,
 			effects: appearances.effects,
+			xmlPath: serverItems?.xmlPath,
 			missiles: appearances.missiles,
 			formatId: clientAssetsHandler.id,
 			spritesCount: assets.spriteCount,
@@ -87,6 +93,7 @@ export const clientAssetsHandler: FormatHandler = {
 	id: 'client-assets',
 	load: loadClientAssets,
 	fileName: CATALOG_FILE,
+	acceptsServerItems: true,
 	reloadsAfterCompile: true,
 	config: CLIENT_ASSETS_CONFIG,
 	compile: compileClientAssets,

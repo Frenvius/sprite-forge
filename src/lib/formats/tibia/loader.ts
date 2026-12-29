@@ -431,16 +431,9 @@ export async function loadTibiaData(
 		}, 400);
 	}
 
-	let serverItems: AssetData['serverItems'];
-	if (serverPaths?.otbPath) {
-		try {
-			if (onProgress) onProgress('Loading server items (OTB)...', 98, 100);
-			const { loadServerItems } = await import('./otb');
-			serverItems = await loadServerItems(serverPaths.otbPath, serverPaths.xmlPath);
-		} catch (err) {
-			log.error('Failed to load items.otb', err);
-		}
-	}
+	if (serverPaths?.otbPath) onProgress?.('Loading server items (OTB)...', 98, 100);
+	const { openServerItems } = await import('./otb');
+	const serverItems = await openServerItems(serverPaths);
 
 	const totalTime = performance.now();
 	console.log(`[loadTibiaData] Total loading time: ${(totalTime - startTime).toFixed(0)}ms`);

@@ -43,7 +43,7 @@ mod import_store;
 use import_store::{thing_pixel_hash, ImportRecord, ImportSrc, ImportStore, ImportStoreState};
 
 mod otb;
-use otb::{read_otb_file, write_otb_file};
+use otb::{read_otb_bin, write_otb_bin};
 
 mod project;
 use project::ProjectState;
@@ -2833,8 +2833,8 @@ pub fn run() {
             export_pack_bin,
             export_obd_bin,
             extract_obd_bin,
-            read_otb_file,
-            write_otb_file,
+            read_otb_bin,
+            write_otb_bin,
             import_open_obd,
             import_open_sfp,
             import_query,

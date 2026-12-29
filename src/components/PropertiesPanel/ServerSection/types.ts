@@ -11,6 +11,7 @@ export interface ServerItemEditorProps {
 	item: ServerItem;
 	autoSync: boolean;
 	profile: ServerProfile;
+	onLink: (serverId: number, clientId: number) => boolean;
 	onChange: (serverId: number, updates: Partial<ServerItem>) => void;
 }
 

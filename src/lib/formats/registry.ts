@@ -60,7 +60,7 @@ export interface CompileRequest {
 	onProgress: (stage: string, current: number, total: number) => void;
 }
 
-export type CompileResult = null | { synced: number; created: number };
+export type CompileResult = null | { synced: number; created: number; skipped: number };
 
 export interface FormatTool {
 	id: string;
@@ -81,6 +81,7 @@ export interface FormatHandler {
 	loadSprites?: SpriteLoader;
 	optimize?: SpriteOptimizer;
 	optimizerReadsDisk?: boolean;
+	acceptsServerItems?: boolean;
 	reloadsAfterCompile?: boolean;
 	loadSpritesLz4?: SpriteLoader;
 	previewOptimize?: OptimizePreviewer;

@@ -1,19 +1,7 @@
 import type { TibiaAssetPanelProps } from './types';
 
-import { useState } from 'react';
-import {
-	Info,
-	Image,
-	Package,
-	Loader2,
-	XCircle,
-	Settings,
-	FileText,
-	FolderOpen,
-	AlertCircle,
-	ChevronDown,
-	CheckCircle2
-} from 'lucide-react';
+import React from 'react';
+import { Info, Image, Package, Loader2, Settings, FileText, AlertCircle, ChevronDown, CheckCircle2 } from 'lucide-react';
 
 import { Label } from '../../ui/label';
 import { Switch } from '../../ui/switch';
@@ -22,21 +10,18 @@ import { formatSignature } from '~/usecase/util/fileBrowserUtils';
 export const TibiaAssetPanel = ({
 	info,
 	loading,
+	children,
 	extended,
-	serverOtb,
-	onBrowseOtb,
 	frameGroups,
 	transparency,
-	includeServer,
 	onExtendedChange,
 	improvedAnimations,
 	onFrameGroupsChange,
 	onTransparencyChange,
-	onIncludeServerChange,
 	onImprovedAnimationsChange
 }: TibiaAssetPanelProps) => {
-	const [datOpen, setDatOpen] = useState(false);
-	const [sprOpen, setSprOpen] = useState(false);
+	const [datOpen, setDatOpen] = React.useState(false);
+	const [sprOpen, setSprOpen] = React.useState(false);
 
 	return (
 		<div className="fb-asset-panel">
@@ -202,49 +187,7 @@ export const TibiaAssetPanel = ({
 					</div>
 				</div>
 
-				<div className="fb-asset-field">
-					<Label className="fb-asset-label">
-						<Package size={13} className="fb-asset-label-icon" />
-						Server Items
-						<span className="fb-asset-otfi-badge">optional</span>
-					</Label>
-					<div className="fb-server-box">
-						{serverOtb ? (
-							<>
-								<label title={serverOtb.label} className="fb-asset-toggle">
-									<span>Include items.otb</span>
-									<Switch className="scale-75" checked={includeServer} onCheckedChange={onIncludeServerChange} />
-								</label>
-								<div className="fb-server-files">
-									<div className="fb-asset-toggle">
-										<span>items.otb</span>
-										<span className="fb-asset-value-ok">
-											<CheckCircle2 size={14} />
-										</span>
-									</div>
-									<div className="fb-asset-toggle">
-										<span>items.xml</span>
-										<span className={serverOtb.xmlFound ? 'fb-asset-value-ok' : 'fb-asset-value-muted'}>
-											{serverOtb.xmlFound ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-										</span>
-									</div>
-								</div>
-								<button type="button" onClick={onBrowseOtb} className="fb-asset-otb-browse">
-									<FolderOpen size={13} />
-									Choose a different file…
-								</button>
-							</>
-						) : (
-							<>
-								<span className="fb-server-empty">No items.otb linked.</span>
-								<button type="button" onClick={onBrowseOtb} className="fb-asset-otb-browse">
-									<FolderOpen size={13} />
-									Browse for items.otb…
-								</button>
-							</>
-						)}
-					</div>
-				</div>
+				{children}
 			</div>
 		</div>
 	);

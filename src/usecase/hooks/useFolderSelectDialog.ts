@@ -231,6 +231,8 @@ export const useFolderSelectDialog = ({
 	const hasTibiaFiles = !!(resolved.datName && resolved.sprName);
 	const detectedSingle = React.useMemo(() => (hasTibiaFiles ? null : detectSingle(entries)), [entries, hasTibiaFiles]);
 	const pickedSingle = clickedSingle ?? detectedSingle;
+	const activeHandler = pickedSingle ? (getFormat(pickedSingle.formatId) ?? null) : null;
+	const projectFile = activeHandler ? (activeHandler.acceptsServerItems ? pickedSingle?.name : null) : resolved.datName;
 
 	const activeNames = React.useMemo(() => {
 		const set = new Set<string>();
@@ -441,16 +443,15 @@ export const useFolderSelectDialog = ({
 
 	React.useEffect(() => {
 		if (!assetMode) return;
-		const datName = resolved.datName;
-		if (!datName) {
+		if (!projectFile) {
 			setCustomOtb(null);
 			return;
 		}
 		let cancelled = false;
 		setCustomOtb(null);
 		(async () => {
-			const datPath = await join(currentPathString, datName);
-			const saved = loadOtbLink(datPath);
+			const projectPath = await join(currentPathString, projectFile);
+			const saved = loadOtbLink(projectPath);
 			if (!saved) return;
 			let exists = false;
 			try {
@@ -464,13 +465,13 @@ export const useFolderSelectDialog = ({
 			if (exists) {
 				setCustomOtb({ label: saved.otbPath, otbPath: saved.otbPath, xmlPath: saved.xmlPath, xmlFound: saved.xmlFound });
 			} else {
-				removeOtbLink(datPath);
+				removeOtbLink(projectPath);
 			}
 		})();
 		return () => {
 			cancelled = true;
 		};
-	}, [assetMode, currentPathString, resolved.datName]);
+	}, [assetMode, currentPathString, projectFile]);
 
 	const applyPickedOtb = async (otbPath: string) => {
 		const dir = await dirname(otbPath);
@@ -484,9 +485,8 @@ export const useFolderSelectDialog = ({
 		const xmlPath = xmlFound ? await join(dir, 'items.xml') : undefined;
 		setCustomOtb({ otbPath, xmlPath, xmlFound, label: otbPath });
 		setIncludeServer(true);
-		if (resolved.datName) {
-			const datPath = await join(currentPathString, resolved.datName);
-			saveOtbLink(datPath, { otbPath, xmlPath, xmlFound });
+		if (projectFile) {
+			saveOtbLink(await join(currentPathString, projectFile), { otbPath, xmlPath, xmlFound });
 		}
 	};
 
@@ -525,7 +525,6 @@ export const useFolderSelectDialog = ({
 		if (path.length > 0) navigateTo(path.slice(0, -1));
 	};
 
-	const activeHandler = pickedSingle ? (getFormat(pickedSingle.formatId) ?? null) : null;
 	const activeCompanion = activeHandler?.companion ?? null;
 	const companionExt = activeCompanion?.ext ?? null;
 	const dialogTitle = activeHandler?.loadDialogTitle ?? null;
@@ -582,6 +581,16 @@ export const useFolderSelectDialog = ({
 		}
 	};
 
+	const linkedServerFiles = async (folder: string): Promise<{ otbPath?: string; xmlPath?: string }> => {
+		if (!includeServer || !projectFile) return {};
+		if (customOtb) return { otbPath: customOtb.otbPath, xmlPath: customOtb.xmlPath };
+		if (!serverFiles.otb) return {};
+		return {
+			otbPath: await join(folder, 'items.otb'),
+			xmlPath: serverFiles.xml ? await join(folder, 'items.xml') : undefined
+		};
+	};
+
 	const confirmCurrent = async (pickName?: string) => {
 		const target = currentPathString;
 		if (!target) return;
@@ -613,7 +622,8 @@ export const useFolderSelectDialog = ({
 					folderPath: target,
 					improvedAnimations,
 					filePath: primaryPath,
-					itemdbPath: companionPath ?? undefined
+					itemdbPath: companionPath ?? undefined,
+					...(singleName === projectFile ? await linkedServerFiles(target) : {})
 				});
 				onOpenChange(false);
 				return;
@@ -626,20 +636,18 @@ export const useFolderSelectDialog = ({
 			/* */
 		}
 		if (assetMode && onLoad) {
-			let otbPath: string | undefined;
-			let xmlPath: string | undefined;
-			if (includeServer) {
-				if (customOtb) {
-					otbPath = customOtb.otbPath;
-					xmlPath = customOtb.xmlPath;
-				} else if (serverFiles.otb) {
-					otbPath = await join(target, 'items.otb');
-					xmlPath = serverFiles.xml ? await join(target, 'items.xml') : undefined;
-				}
-			}
 			const datPath = resolved.datName ? await join(target, resolved.datName) : undefined;
 			const sprPath = resolved.sprName ? await join(target, resolved.sprName) : undefined;
-			onLoad({ otbPath, xmlPath, datPath, sprPath, extended, frameGroups, transparency, improvedAnimations, folderPath: target });
+			onLoad({
+				datPath,
+				sprPath,
+				extended,
+				frameGroups,
+				transparency,
+				improvedAnimations,
+				folderPath: target,
+				...(await linkedServerFiles(target))
+			});
 		} else if (pathOnlyMode && onFolderSelected) {
 			onFolderSelected(target);
 		} else if (onSelect) {
@@ -717,6 +725,7 @@ export const useFolderSelectDialog = ({
 		companionPath,
 		includeServer,
 		hasTibiaFiles,
+		activeHandler,
 		applyPickedOtb,
 		closing: !open,
 		toggleFavorite,

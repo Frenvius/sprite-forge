@@ -464,6 +464,8 @@ export const Toolbar = () => {
 		try {
 			const { data: reloaded } = await handler.load({
 				folderPath: '',
+				otbPath: saved.otbPath,
+				xmlPath: saved.xmlPath,
 				filePath: saved.datPath,
 				transparency: saved.transparency,
 				onProgress: (stage, current, total) => setLoading(true, { stage, total, current })
@@ -547,10 +549,13 @@ export const Toolbar = () => {
 			if (data && handler?.reloadsAfterCompile) await reloadSavedProject(data, handler);
 
 			const otbNote = otbResult ? ` items.otb updated (${otbResult.synced} synced, ${otbResult.created} created).` : '';
+			const skippedNote = otbResult?.skipped
+				? ` ${otbResult.skipped} objects got no server item: all server ids are in use.`
+				: '';
 
 			toast({
 				title: 'Compile successful',
-				description: `Files have been compiled and a version was created.${otbNote}`
+				description: `Files have been compiled and a version was created.${otbNote}${skippedNote}`
 			});
 			return true;
 		} catch (err) {
@@ -734,6 +739,7 @@ export const Toolbar = () => {
 
 	const activeHandler = data?.formatId ? getFormat(data.formatId) : undefined;
 	const formatTools = activeHandler?.tools ?? [];
+	const hasOtb = !!data?.otbPath && !!data.serverItems;
 	const canOptimize = !!getFormat(data?.formatId ?? 'tibia')?.optimize;
 
 	const handleRunTool = async (toolId: string, label: string) => {
@@ -952,11 +958,11 @@ export const Toolbar = () => {
 								Lua Scripts...
 							</MenubarItem>
 							<MenubarSeparator />
-							<MenubarItem disabled={!data?.otbPath} onSelect={handleCreateMissing}>
+							<MenubarItem disabled={!hasOtb} onSelect={handleCreateMissing}>
 								<PackagePlus className="mr-2 h-3.5 w-3.5" />
 								Create Missing OTB Items
 							</MenubarItem>
-							<MenubarItem disabled={!data?.otbPath} onSelect={handleReloadAttributes}>
+							<MenubarItem disabled={!hasOtb} onSelect={handleReloadAttributes}>
 								<RotateCw className="mr-2 h-3.5 w-3.5" />
 								Reload Item Attributes
 							</MenubarItem>

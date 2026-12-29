@@ -1,4 +1,5 @@
 import type { ThingDraft } from '~/usecase/util/thingDraft';
+import type { CompileResult } from '~/lib/formats/registry';
 import type { ModifiedThings } from '~/usecase/hooks/useChangeTracking';
 import type { ThingRef, EditScope, EditSnapshot } from '~/usecase/util/editHistory';
 import type { Sprite, AssetData, ThingType, ServerItem, FormatConfig, ServerItemData } from '~/lib/formats/tibia';
@@ -14,8 +15,8 @@ import { useEditHistory } from '~/usecase/hooks/useEditHistory';
 import { useChangeTracking } from '~/usecase/hooks/useChangeTracking';
 import { rebaseDraft, draftUpdates } from '~/usecase/util/thingDraft';
 import { getFormat, formatByConfigName } from '~/lib/formats/registry';
-import { linkNewServerItem } from '~/lib/formats/tibia/serverItemUtils';
 import { isDialogOpen, isEditableTarget } from '~/usecase/util/keyboardTarget';
+import { relinkServerItem, linkNewServerItem } from '~/lib/formats/tibia/serverItemUtils';
 import {
 	SpriteReader,
 	ThingCategory,
@@ -23,6 +24,7 @@ import {
 	thingHasSprites,
 	decompressPixels,
 	saveCachedProfile,
+	serverIdAllocator,
 	syncFromThingType,
 	TIBIA_FORMAT_CONFIG
 } from '~/lib/formats/tibia';
@@ -77,6 +79,7 @@ interface AssetDataContextType {
 	openedItemCategory: null | ThingCategory;
 	applyDrafts: (refs?: ThingRef[]) => number;
 	markAsNewItems: (refs: ThingRef[]) => void;
+	compileFiles: () => Promise<CompileResult>;
 	setAutoSyncServer: (value: boolean) => void;
 	createServerItem: (clientId: number) => void;
 	setServerProfile: (profileId: string) => void;
@@ -94,12 +97,12 @@ interface AssetDataContextType {
 	getServerItemsForClient: (clientId: number) => ServerItem[];
 	isNewItem: (id: number, category: ThingCategory) => boolean;
 	clearNewItem: (id: number, category: ThingCategory) => void;
+	linkServerItem: (serverId: number, clientId: number) => boolean;
 	removeOpenedItem: (id: number, category: ThingCategory) => void;
 	getThing: (id: number, category: ThingCategory) => null | ThingType;
 	hasUnsavedChanges: (id: number, category: ThingCategory) => boolean;
 	getDraft: (id: number, category: ThingCategory) => null | ThingDraft;
 	setOpenedItemId: (id: null | number, category?: ThingCategory) => void;
-	compileFiles: () => Promise<null | { synced: number; created: number }>;
 	loadingProgress: null | { stage: string; total: number; current: number };
 	updateServerItem: (serverId: number, updates: Partial<ServerItem>) => void;
 	setSelectedCategoryAndItem: (category: ThingCategory, itemId: number) => void;
@@ -158,16 +161,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 	const spriteSize = formatConfig.spriteSize;
 	const [spriteLoadVersion, setSpriteLoadVersion] = React.useState(0);
 	const [newItemKeys, setNewItemKeys] = React.useState<Set<string>>(new Set());
-	const {
-		changes,
-		trackEdit,
-		hasChanges,
-		markDatDirty,
-		clearChanges,
-		pendingChanges,
-		forgetServerChanges,
-		markServerItemsModified
-	} = useChangeTracking();
+	const { changes, trackEdit, hasChanges, markDatDirty, clearChanges, pendingChanges, forgetServerChanges } = useChangeTracking();
 	const { getDraft, setDraft, draftKeys, clearDrafts, draftedThings } = useThingDrafts();
 	const isLoadingRef = React.useRef(false);
 
@@ -445,17 +439,30 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		[data, runEdit]
 	);
 
+	const linkServerItem = React.useCallback(
+		(serverId: number, clientId: number): boolean => {
+			const serverItems = data?.serverItems;
+			const item = serverItems?.items.get(serverId);
+			if (!serverItems || !item || !data.items.has(clientId)) return false;
+			if (item.clientId === clientId) return true;
+			const things = [item.clientId, clientId].map((id) => ({ id, category: ThingCategory.ITEM }));
+			runEdit('Link server item', { things, serverIds: [serverId] }, () => relinkServerItem(serverItems, item, clientId));
+			return true;
+		},
+		[data, runEdit]
+	);
+
 	const createMissingServerItems = React.useCallback((): { created: number } => {
 		const sd = data?.serverItems;
 		if (!data || !sd) return { created: 0 };
 
 		const missing = [...data.items.values()].filter((thing) => !sd.byClientId.get(thing.id)?.length && thingHasSprites(thing));
-		if (missing.length > 0) {
-			runEdit('Create server items', { things: missing.map(({ id, category }) => ({ id, category })) }, () => {
-				for (const thing of missing) linkNewServerItem(sd, thing, data.version.value);
-			});
-		}
-		return { created: missing.length };
+		let created = 0;
+		runEdit('Create server items', { things: missing.map(({ id, category }) => ({ id, category })) }, () => {
+			const nextServerId = serverIdAllocator(sd);
+			for (const thing of missing) if (linkNewServerItem(sd, thing, data.version.value, nextServerId)) created++;
+		});
+		return { created };
 	}, [data, runEdit]);
 
 	const createServerItem = React.useCallback(
@@ -474,25 +481,15 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		const sd = data?.serverItems;
 		if (!data || !sd) return { synced: 0 };
 
-		const ids: number[] = [];
-		for (const [clientId, serverIds] of sd.byClientId) {
-			const thing = data.items.get(clientId);
-			if (!thing) continue;
-			for (const sid of serverIds) {
-				const server = sd.items.get(sid);
-				if (!server) continue;
-				syncFromThingType(server, thing, false, data.version.value);
-				ids.push(sid);
-			}
-		}
-
-		if (ids.length > 0) {
-			markServerItemsModified(ids);
-			notifyDataChanged();
-		}
-
-		return { synced: ids.length };
-	}, [data, notifyDataChanged, markServerItemsModified]);
+		const linked = [...sd.items.values()].flatMap((server) => {
+			const thing = data.items.get(server.clientId);
+			return thing ? [{ thing, server }] : [];
+		});
+		runEdit('Reload attributes', { serverIds: linked.map(({ server }) => server.serverId) }, () => {
+			for (const { thing, server } of linked) syncFromThingType(server, thing, false, data.version.value);
+		});
+		return { synced: linked.length };
+	}, [data, runEdit]);
 
 	const setOpenedItemId = React.useCallback(
 		(id: null | number, category?: ThingCategory) => {
@@ -679,7 +676,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		setNewItemKeys(new Set());
 	}, [clearChanges]);
 
-	const compileFiles = React.useCallback(async (): Promise<null | { synced: number; created: number }> => {
+	const compileFiles = React.useCallback(async (): Promise<CompileResult> => {
 		if (!data) {
 			throw new Error('No data available for compilation');
 		}
@@ -813,6 +810,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				markAsNewItems,
 				openedSpriteId,
 				autoSyncServer,
+				linkServerItem,
 				loadingProgress,
 				setOpenedItemId,
 				setFormatConfig,
