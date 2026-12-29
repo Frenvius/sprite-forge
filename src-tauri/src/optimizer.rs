@@ -32,7 +32,7 @@ pub async fn optimize_sprites_rust(
     let (remap_blob, removed_blob, reason_counts, removed_count, old_total, new_total, temp_path) = tauri::async_runtime::spawn_blocking(move || {
         use tauri::Emitter;
         
-        let mut reader = SprFileReader::open(&path_clone, extended)
+        let reader = SprFileReader::open(&path_clone, extended)
             .map_err(|e| format!("Failed to open SPR file: {}", e))?;
             
         let header = reader.get_header();

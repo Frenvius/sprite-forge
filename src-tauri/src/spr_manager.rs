@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, BufReader};
 use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use rayon::prelude::*;
+use memmap2::Mmap;
 
 const SPRITE_SIZE: usize = 32;
 const SPRITE_PIXELS: usize = SPRITE_SIZE * SPRITE_SIZE;
@@ -26,7 +26,7 @@ pub struct SpriteData {
 }
 
 pub struct SprFileReader {
-    file: BufReader<File>,
+    mmap: Mmap,
     header: SprHeader,
     header_size: u64,
     sprite_prefix_size: u64,
@@ -37,28 +37,28 @@ impl SprFileReader {
         let file = File::open(path)
             .map_err(|e| format!("Failed to open SPR file: {}", e))?;
 
-        let mut reader = BufReader::new(file);
+        let mmap = unsafe { Mmap::map(&file) }
+            .map_err(|e| format!("Failed to mmap SPR file: {}", e))?;
 
-        let mut sig_buf = [0u8; 4];
-        reader.read_exact(&mut sig_buf)
-            .map_err(|e| format!("Failed to read signature: {}", e))?;
-        let signature = u32::from_le_bytes(sig_buf);
+        let bytes: &[u8] = &mmap;
+        if bytes.len() < 4 {
+            return Err("SPR file too small for signature".into());
+        }
+        let signature = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
 
-        let sprite_count = if extended {
-            let mut count_buf = [0u8; 4];
-            reader.read_exact(&mut count_buf)
-                .map_err(|e| format!("Failed to read sprite count: {}", e))?;
-            u32::from_le_bytes(count_buf)
+        let (sprite_count, header_size) = if extended {
+            if bytes.len() < 8 {
+                return Err("SPR file too small for extended sprite count".into());
+            }
+            (u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 8u64)
         } else {
-            let mut count_buf = [0u8; 2];
-            reader.read_exact(&mut count_buf)
-                .map_err(|e| format!("Failed to read sprite count: {}", e))?;
-            u16::from_le_bytes(count_buf) as u32
+            if bytes.len() < 6 {
+                return Err("SPR file too small for sprite count".into());
+            }
+            (u16::from_le_bytes([bytes[4], bytes[5]]) as u32, 6u64)
         };
 
-        let header_size = if extended { 8 } else { 6 };
-
-        let skip_colorkey = detect_skip_colorkey(&mut reader, header_size, sprite_count);
+        let skip_colorkey = detect_skip_colorkey(bytes, header_size, sprite_count);
         let sprite_prefix_size: u64 = if skip_colorkey { 3 } else { 0 };
 
         let header = SprHeader {
@@ -69,14 +69,14 @@ impl SprFileReader {
         };
 
         Ok(Self {
-            file: reader,
+            mmap,
             header,
             header_size,
             sprite_prefix_size,
         })
     }
 
-    pub fn read_sprite(&mut self, id: u32) -> Result<SpriteData, String> {
+    pub fn read_sprite(&self, id: u32) -> Result<SpriteData, String> {
         if id == 0 || id > self.header.sprite_count {
             return Err(format!(
                 "Invalid sprite ID: {} (valid range: 1-{})",
@@ -84,15 +84,19 @@ impl SprFileReader {
             ));
         }
 
-        let address_pos = self.header_size + ((id - 1) * 4) as u64;
+        let bytes: &[u8] = &self.mmap;
+        let address_pos = (self.header_size + ((id - 1) * 4) as u64) as usize;
 
-        self.file.seek(SeekFrom::Start(address_pos))
-            .map_err(|e| format!("Failed to seek to address: {}", e))?;
+        if address_pos + 4 > bytes.len() {
+            return Err("Address table out of bounds".into());
+        }
 
-        let mut addr_buf = [0u8; 4];
-        self.file.read_exact(&mut addr_buf)
-            .map_err(|e| format!("Failed to read sprite address: {}", e))?;
-        let address = u32::from_le_bytes(addr_buf);
+        let address = u32::from_le_bytes([
+            bytes[address_pos],
+            bytes[address_pos + 1],
+            bytes[address_pos + 2],
+            bytes[address_pos + 3],
+        ]);
 
         if address == 0 {
             return Ok(SpriteData {
@@ -102,14 +106,11 @@ impl SprFileReader {
             });
         }
 
-        let data_start = address as u64 + self.sprite_prefix_size;
-        self.file.seek(SeekFrom::Start(data_start))
-            .map_err(|e| format!("Failed to seek to sprite data: {}", e))?;
-
-        let mut len_buf = [0u8; 2];
-        self.file.read_exact(&mut len_buf)
-            .map_err(|e| format!("Failed to read data length: {}", e))?;
-        let length = u16::from_le_bytes(len_buf);
+        let len_pos = (address as u64 + self.sprite_prefix_size) as usize;
+        if len_pos + 2 > bytes.len() {
+            return Err("Sprite length out of bounds".into());
+        }
+        let length = u16::from_le_bytes([bytes[len_pos], bytes[len_pos + 1]]) as usize;
 
         if length == 0 {
             return Ok(SpriteData {
@@ -119,14 +120,16 @@ impl SprFileReader {
             });
         }
 
-        let mut compressed_pixels = vec![0u8; length as usize];
-        self.file.read_exact(&mut compressed_pixels)
-            .map_err(|e| format!("Failed to read sprite data: {}", e))?;
+        let data_start = len_pos + 2;
+        let data_end = data_start + length;
+        if data_end > bytes.len() {
+            return Err("Sprite data out of bounds".into());
+        }
 
         Ok(SpriteData {
             id,
             is_empty: false,
-            compressed_pixels,
+            compressed_pixels: bytes[data_start..data_end].to_vec(),
         })
     }
 
@@ -135,20 +138,17 @@ impl SprFileReader {
     }
 }
 
-fn detect_skip_colorkey(reader: &mut BufReader<File>, header_size: u64, sprite_count: u32) -> bool {
+fn detect_skip_colorkey(bytes: &[u8], header_size: u64, sprite_count: u32) -> bool {
     if sprite_count < 2 {
         return true;
     }
 
-    if reader.seek(SeekFrom::Start(header_size)).is_err() {
-        return true;
-    }
-
+    let table_start = header_size as usize;
     let table_size = (sprite_count as usize) * 4;
-    let mut table = vec![0u8; table_size];
-    if reader.read_exact(&mut table).is_err() {
+    if table_start + table_size > bytes.len() {
         return true;
     }
+    let table = &bytes[table_start..table_start + table_size];
 
     let mut addrs: Vec<u64> = (0..sprite_count as usize)
         .map(|i| u32::from_le_bytes([
@@ -169,15 +169,12 @@ fn detect_skip_colorkey(reader: &mut BufReader<File>, header_size: u64, sprite_c
         if b <= a + 5 {
             continue;
         }
-        if reader.seek(SeekFrom::Start(a)).is_err() {
+        let ai = a as usize;
+        if ai + 5 > bytes.len() {
             continue;
         }
-        let mut buf = [0u8; 5];
-        if reader.read_exact(&mut buf).is_err() {
-            continue;
-        }
-        let len_no = u16::from_le_bytes([buf[0], buf[1]]) as u64;
-        let len_std = u16::from_le_bytes([buf[3], buf[4]]) as u64;
+        let len_no = u16::from_le_bytes([bytes[ai], bytes[ai + 1]]) as u64;
+        let len_std = u16::from_le_bytes([bytes[ai + 3], bytes[ai + 4]]) as u64;
         let match_no = len_no > 0 && a + 2 + len_no == b;
         let match_std = len_std > 0 && a + 5 + len_std == b;
         match (match_no, match_std) {
@@ -226,191 +223,40 @@ impl SprManager {
             return Ok(Vec::new());
         }
 
-        let mut sorted_ids = ids.clone();
+        let mut sorted_ids = ids;
         sorted_ids.sort_unstable();
         sorted_ids.dedup();
 
-        let reader = self.readers.get_mut(path)
+        let reader = self.readers.get(path)
             .ok_or_else(|| format!("SPR file not open: {}", path))?;
-        let max_id = reader.get_header().sprite_count;
-
-        let mut file_ids = Vec::new();
-        let mut result_sprites = Vec::new();
+        let max_id = reader.header.sprite_count;
+        let header_size = reader.header_size as usize;
+        let prefix = reader.sprite_prefix_size as usize;
+        let bytes: &[u8] = &reader.mmap;
 
         let path_overrides = self.overrides.get(path);
 
-        for id in sorted_ids {
-            if let Some(overrides) = path_overrides {
-                if let Some(sprite) = overrides.get(&id) {
-                    result_sprites.push(sprite.clone());
-                    continue;
+        let (overridden, file_ids): (Vec<SpriteData>, Vec<u32>) = {
+            let mut over = Vec::new();
+            let mut file = Vec::with_capacity(sorted_ids.len());
+            for id in sorted_ids {
+                if let Some(ov) = path_overrides.and_then(|m| m.get(&id)) {
+                    over.push(ov.clone());
+                } else if id > 0 && id <= max_id {
+                    file.push(id);
                 }
             }
+            (over, file)
+        };
 
-            if id > 0 && id <= max_id {
-                file_ids.push(id);
-            }
-        }
+        let from_file: Vec<SpriteData> = file_ids
+            .into_par_iter()
+            .map(|id| read_sprite_from_bytes(bytes, header_size, prefix, id))
+            .collect();
 
-        if file_ids.is_empty() {
-             return Ok(result_sprites);
-        }
-
-        let reader = self.readers.get_mut(path).unwrap();
-
-        let mut sprites = Vec::with_capacity(file_ids.len());
-
-        let mut chunks: Vec<Vec<u32>> = Vec::new();
-        let mut current_chunk: Vec<u32> = Vec::new();
-
-        for &id in &file_ids {
-            if current_chunk.is_empty() {
-                current_chunk.push(id);
-            } else {
-                let last_id = *current_chunk.last().unwrap();
-                if id - last_id < 100 {
-                    current_chunk.push(id);
-                } else {
-                    chunks.push(current_chunk);
-                    current_chunk = vec![id];
-                }
-            }
-        }
-        if !current_chunk.is_empty() {
-            chunks.push(current_chunk);
-        }
-
-        for chunk in chunks {
-            if chunk.is_empty() { continue; }
-
-            let start_id = chunk[0];
-            let end_id = *chunk.last().unwrap();
-            let count = end_id - start_id + 1;
-
-            let start_offset = reader.header_size + ((start_id - 1) as u64 * 4);
-
-            reader.file.seek(SeekFrom::Start(start_offset))
-                .map_err(|e| format!("Failed to seek to address table: {}", e))?;
-
-            let mut addresses_buf = vec![0u8; (count * 4) as usize];
-            reader.file.read_exact(&mut addresses_buf)
-                .map_err(|e| format!("Failed to read address table: {}", e))?;
-
-            let mut valid_sprites = Vec::with_capacity(chunk.len());
-
-            for &id in &chunk {
-                let offset_idx = (id - start_id) as usize;
-                let offset = offset_idx * 4;
-
-                let address = u32::from_le_bytes([
-                    addresses_buf[offset],
-                    addresses_buf[offset + 1],
-                    addresses_buf[offset + 2],
-                    addresses_buf[offset + 3],
-                ]);
-
-                if address != 0 {
-                    valid_sprites.push((id, address as u64));
-                } else {
-                    sprites.push(SpriteData {
-                        id,
-                        is_empty: true,
-                        compressed_pixels: Vec::new(),
-                    });
-                }
-            }
-
-            if valid_sprites.is_empty() {
-                continue;
-            }
-
-            valid_sprites.sort_by_key(|k| k.1);
-
-            let min_pos = valid_sprites.first().unwrap().1;
-            let max_pos = valid_sprites.last().unwrap().1;
-
-            let span_size = (max_pos + 8192) - min_pos;
-
-            let estimated_data_size = valid_sprites.len() as u64 * 500;
-
-            if span_size < 5 * 1024 * 1024 && (estimated_data_size * 5 > span_size || valid_sprites.len() > 50) {
-                reader.file.seek(SeekFrom::Start(min_pos))
-                    .map_err(|e| format!("Failed to seek to data block: {}", e))?;
-
-                let mut file_buf = vec![0u8; span_size as usize];
-                let bytes_read = reader.file.read(&mut file_buf)
-                    .map_err(|e| format!("Failed to read data block: {}", e))?;
-
-                let prefix = reader.sprite_prefix_size as usize;
-
-                for (id, pos) in valid_sprites {
-                    let local_offset = (pos - min_pos) as usize;
-
-                    if local_offset + prefix + 2 > bytes_read { continue; }
-
-                    let len_offset = local_offset + prefix;
-                    let length = u16::from_le_bytes([
-                        file_buf[len_offset],
-                        file_buf[len_offset + 1]
-                    ]);
-
-                    if length == 0 {
-                        sprites.push(SpriteData { id, is_empty: true, compressed_pixels: Vec::new() });
-                        continue;
-                    }
-
-                    let data_offset = len_offset + 2;
-                    let data_end = data_offset + length as usize;
-
-                    if data_end <= bytes_read {
-                        sprites.push(SpriteData {
-                            id,
-                            is_empty: false,
-                            compressed_pixels: file_buf[data_offset..data_end].to_vec(),
-                        });
-                    }
-                }
-            } else {
-                let mut current_pos = reader.file.stream_position()
-                    .map_err(|e| format!("Failed to get stream pos: {}", e))?;
-
-                for (id, pos) in valid_sprites {
-                    let target_pos = pos + reader.sprite_prefix_size;
-
-                    if current_pos != target_pos {
-                        reader.file.seek(SeekFrom::Start(target_pos))
-                            .map_err(|e| format!("Failed to seek: {}", e))?;
-                        current_pos = target_pos;
-                    }
-
-                    let mut len_buf = [0u8; 2];
-                    reader.file.read_exact(&mut len_buf)
-                        .map_err(|e| format!("Failed to read length: {}", e))?;
-                    current_pos += 2;
-
-                    let length = u16::from_le_bytes(len_buf);
-
-                    if length == 0 {
-                        sprites.push(SpriteData { id, is_empty: true, compressed_pixels: Vec::new() });
-                        continue;
-                    }
-
-                    let mut pixels = vec![0u8; length as usize];
-                    reader.file.read_exact(&mut pixels)
-                        .map_err(|e| format!("Failed to read pixels: {}", e))?;
-                    current_pos += length as u64;
-
-                    sprites.push(SpriteData {
-                        id,
-                        is_empty: false,
-                        compressed_pixels: pixels,
-                    });
-                }
-            }
-        }
-
-        result_sprites.extend(sprites);
-        Ok(result_sprites)
+        let mut result = overridden;
+        result.extend(from_file);
+        Ok(result)
     }
 
     pub fn update_sprite(&mut self, path: &str, id: u32, sprite: SpriteData) -> Result<(), String> {
@@ -525,6 +371,40 @@ impl SprManager {
             buffer.extend_from_slice(&rgba);
         }
         buffer
+    }
+}
+
+fn read_sprite_from_bytes(bytes: &[u8], header_size: usize, prefix: usize, id: u32) -> SpriteData {
+    let address_pos = header_size + ((id - 1) as usize) * 4;
+    if address_pos + 4 > bytes.len() {
+        return SpriteData { id, is_empty: true, compressed_pixels: Vec::new() };
+    }
+    let address = u32::from_le_bytes([
+        bytes[address_pos],
+        bytes[address_pos + 1],
+        bytes[address_pos + 2],
+        bytes[address_pos + 3],
+    ]) as usize;
+    if address == 0 {
+        return SpriteData { id, is_empty: true, compressed_pixels: Vec::new() };
+    }
+    let len_pos = address + prefix;
+    if len_pos + 2 > bytes.len() {
+        return SpriteData { id, is_empty: true, compressed_pixels: Vec::new() };
+    }
+    let length = u16::from_le_bytes([bytes[len_pos], bytes[len_pos + 1]]) as usize;
+    if length == 0 {
+        return SpriteData { id, is_empty: true, compressed_pixels: Vec::new() };
+    }
+    let data_start = len_pos + 2;
+    let data_end = data_start + length;
+    if data_end > bytes.len() {
+        return SpriteData { id, is_empty: true, compressed_pixels: Vec::new() };
+    }
+    SpriteData {
+        id,
+        is_empty: false,
+        compressed_pixels: bytes[data_start..data_end].to_vec(),
     }
 }
 

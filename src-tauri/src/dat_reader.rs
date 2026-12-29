@@ -1,5 +1,4 @@
-use std::fs::File;
-use std::io::{self, Read, BufReader, Seek};
+use std::io;
 use crate::dat_writer::{ThingType, FrameDuration, FrameGroup};
 
 pub fn encode_dat_to_binary(
@@ -436,7 +435,8 @@ impl MetadataFlags6 {
 }
 
 pub struct DatReader {
-    reader: BufReader<File>,
+    data: Vec<u8>,
+    pos: usize,
     version: u32,
     extended: bool,
     frame_durations: bool,
@@ -445,11 +445,11 @@ pub struct DatReader {
 
 impl DatReader {
     pub fn open(path: &str) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("Failed to open DAT file: {}", e))?;
-        let reader = BufReader::new(file);
-        
+        let data = std::fs::read(path).map_err(|e| format!("Failed to open DAT file: {}", e))?;
+
         Ok(Self {
-            reader,
+            data,
+            pos: 0,
             version: 0,
             extended: false,
             frame_durations: false,
@@ -457,16 +457,27 @@ impl DatReader {
         })
     }
 
+    #[inline(always)]
+    fn ensure(&self, n: usize) -> io::Result<()> {
+        if self.pos + n > self.data.len() {
+            Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DAT ended mid-field"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn read_u8(&mut self) -> io::Result<u8> {
-        let mut buf = [0u8; 1];
-        self.reader.read_exact(&mut buf)?;
-        Ok(buf[0])
+        self.ensure(1)?;
+        let v = self.data[self.pos];
+        self.pos += 1;
+        Ok(v)
     }
 
     fn read_u16_le(&mut self) -> io::Result<u16> {
-        let mut buf = [0u8; 2];
-        self.reader.read_exact(&mut buf)?;
-        Ok(u16::from_le_bytes(buf))
+        self.ensure(2)?;
+        let v = u16::from_le_bytes([self.data[self.pos], self.data[self.pos + 1]]);
+        self.pos += 2;
+        Ok(v)
     }
 
     fn read_bones(&mut self, thing: &mut ThingType) -> io::Result<()> {
@@ -481,28 +492,42 @@ impl DatReader {
     }
 
     fn read_u32_le(&mut self) -> io::Result<u32> {
-        let mut buf = [0u8; 4];
-        self.reader.read_exact(&mut buf)?;
-        Ok(u32::from_le_bytes(buf))
+        self.ensure(4)?;
+        let v = u32::from_le_bytes([
+            self.data[self.pos],
+            self.data[self.pos + 1],
+            self.data[self.pos + 2],
+            self.data[self.pos + 3],
+        ]);
+        self.pos += 4;
+        Ok(v)
     }
 
     fn read_i8(&mut self) -> io::Result<i8> {
-        let mut buf = [0u8; 1];
-        self.reader.read_exact(&mut buf)?;
-        Ok(i8::from_le_bytes(buf))
+        self.ensure(1)?;
+        let v = self.data[self.pos] as i8;
+        self.pos += 1;
+        Ok(v)
     }
 
     fn read_i32_le(&mut self) -> io::Result<i32> {
-        let mut buf = [0u8; 4];
-        self.reader.read_exact(&mut buf)?;
-        Ok(i32::from_le_bytes(buf))
+        self.ensure(4)?;
+        let v = i32::from_le_bytes([
+            self.data[self.pos],
+            self.data[self.pos + 1],
+            self.data[self.pos + 2],
+            self.data[self.pos + 3],
+        ]);
+        self.pos += 4;
+        Ok(v)
     }
 
     fn read_string(&mut self) -> io::Result<String> {
-        let len = self.read_u16_le()?;
-        let mut buf = vec![0u8; len as usize];
-        self.reader.read_exact(&mut buf)?;
-        Ok(String::from_utf8_lossy(&buf).to_string())
+        let len = self.read_u16_le()? as usize;
+        self.ensure(len)?;
+        let s = String::from_utf8_lossy(&self.data[self.pos..self.pos + len]).to_string();
+        self.pos += len;
+        Ok(s)
     }
 
     pub fn set_version(&mut self, version: u32) {
@@ -543,7 +568,7 @@ impl DatReader {
         let mut missiles = Vec::with_capacity(missiles_count as usize);
 
         for id in 100..=items_count {
-            let start = self.reader.stream_position().unwrap_or(0);
+            let start = self.pos as u64;
             let thing = self.read_thing(id as u32, "item").map_err(|e| format!("Error reading item {} (started at byte offset {} / 0x{:x}): {}", id, start, start, e))?;
             items.push(thing);
         }
