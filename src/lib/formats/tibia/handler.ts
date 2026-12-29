@@ -1,9 +1,9 @@
 import { join } from '@tauri-apps/api/path';
 
-import { optimizeSprites } from './optimizer';
 import { TIBIA_FORMAT_CONFIG } from './types';
 import { type FormatHandler } from '../registry';
 import { TIBIA_PROPERTY_SCHEMA } from './propertySchema';
+import { optimizeSprites, previewOptimizeSprites } from './optimizer';
 import { loadTibiaData, loadSpriteIds, loadSpriteIdsLz4 } from './loader';
 
 TIBIA_FORMAT_CONFIG.properties = TIBIA_PROPERTY_SCHEMA;
@@ -12,9 +12,11 @@ export const tibiaHandler: FormatHandler = {
 	id: 'tibia',
 	kind: 'folder',
 	alphaChannel: false,
+	optimizerReadsDisk: true,
+	optimize: optimizeSprites,
 	config: TIBIA_FORMAT_CONFIG,
 	exts: ['dat', 'spr', 'otfi'],
-	optimize: (data, onProgress) => optimizeSprites(data, onProgress),
+	previewOptimize: previewOptimizeSprites,
 
 	loadDialogTitle: 'Select folder containing Tibia.dat and Tibia.spr',
 

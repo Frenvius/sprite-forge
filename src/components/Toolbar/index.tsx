@@ -1,6 +1,7 @@
-import type { OptimizeResult } from '~/lib/formats/registry';
+import type { OptimizeReport, OptimizeProgress } from '~/lib/formats/registry';
+import type { OptimizerRun, OptimizerOutcome } from '~/components/SpriteOptimizerDialog/types';
 
-import { useState, useEffect } from 'react';
+import React from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
@@ -37,7 +38,6 @@ import { useToast } from '~/usecase/hooks/useToast';
 import { AboutDialog } from '~/components/AboutDialog';
 import { ProjectMenu } from '~/components/ProjectMenu';
 import { useUpdater } from '~/usecase/hooks/useUpdater';
-import { optimizeSprites } from '~/lib/formats/sprites';
 import { LoadingDialog } from '~/components/LoadingDialog';
 import { SettingsDialog } from '~/components/SettingsDialog';
 import { SceneEditorDialog } from '~/components/SceneEditor';
@@ -56,6 +56,7 @@ import { ThemeSettingsDialog } from '~/components/ThemeSettingsDialog';
 import { VersionHistoryDialog } from '~/components/VersionHistoryDialog';
 import { usePanelSettings } from '~/usecase/context/PanelSettingsContext';
 import { SpriteOptimizerDialog } from '~/components/SpriteOptimizerDialog';
+import { optimizeSprites, previewOptimizeSprites } from '~/lib/formats/sprites';
 import { Popover, PopoverContent, PopoverTrigger } from '~/components/ui/popover';
 import { NewAssetDialog, type NewAssetOptions } from '~/components/NewAssetDialog';
 import { type AssetData, type ThingType, getCategoryMap, addSpritesBatch } from '~/lib/formats/tibia';
@@ -86,8 +87,10 @@ export const Toolbar = () => {
 		markDatDirty,
 		setFormatConfig,
 		loadingProgress,
+		modifiedSprites,
 		hasModifiedItems,
 		notifyDataChanged,
+		modifiedSinceCompile,
 		reloadServerAttributes,
 		createMissingServerItems
 	} = useAssetData();
@@ -98,26 +101,26 @@ export const Toolbar = () => {
 	const { openImport } = useTransfer();
 	const { toast } = useToast();
 	const updater = useUpdater();
-	const [folderDialogOpen, setFolderDialogOpen] = useState(false);
-	const [newAssetDialogOpen, setNewAssetDialogOpen] = useState(false);
-	const [themeDialogOpen, setThemeDialogOpen] = useState(false);
-	const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
-	const [optimizerOpen, setOptimizerOpen] = useState(false);
-	const [isOptimizing, setIsOptimizing] = useState(false);
-	const [optimizerProgress, setOptimizerProgress] = useState({ total: 0, current: 0, message: '' });
-	const [optimizerResult, setOptimizerResult] = useState<null | OptimizeResult>(null);
-	const [sceneEditorOpen, setSceneEditorOpen] = useState(false);
-	const [aboutDialogOpen, setAboutDialogOpen] = useState(false);
-	const [luaDialogOpen, setLuaDialogOpen] = useState(false);
-	const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
+	const [folderDialogOpen, setFolderDialogOpen] = React.useState(false);
+	const [newAssetDialogOpen, setNewAssetDialogOpen] = React.useState(false);
+	const [themeDialogOpen, setThemeDialogOpen] = React.useState(false);
+	const [versionHistoryOpen, setVersionHistoryOpen] = React.useState(false);
+	const [optimizerOpen, setOptimizerOpen] = React.useState(false);
+	const [optimizerRun, setOptimizerRun] = React.useState<null | OptimizerRun>(null);
+	const [optimizerProgress, setOptimizerProgress] = React.useState({ total: 0, current: 0, message: '' });
+	const [optimizerOutcome, setOptimizerOutcome] = React.useState<null | OptimizerOutcome>(null);
+	const [sceneEditorOpen, setSceneEditorOpen] = React.useState(false);
+	const [aboutDialogOpen, setAboutDialogOpen] = React.useState(false);
+	const [luaDialogOpen, setLuaDialogOpen] = React.useState(false);
+	const [settingsDialogOpen, setSettingsDialogOpen] = React.useState(false);
 	const { minimize, isMaximized, toggleMaximize } = useWindowControls();
-	const [recentLoads, setRecentLoads] = useState<RecentLoad[]>([]);
-	const [itemToAdd, setItemToAdd] = useState<null | ThingType>(null);
-	const [isMac, setIsMac] = useState(false);
+	const [recentLoads, setRecentLoads] = React.useState<RecentLoad[]>([]);
+	const [itemToAdd, setItemToAdd] = React.useState<null | ThingType>(null);
+	const [isMac, setIsMac] = React.useState(false);
 
-	const [originalSprPath, setOriginalSprPath] = useState<null | string>(null);
+	const [originalSprPath, setOriginalSprPath] = React.useState<null | string>(null);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		setIsMac(navigator.userAgent.includes('Mac'));
 		void getRecentLoads().then(setRecentLoads);
 
@@ -144,7 +147,7 @@ export const Toolbar = () => {
 		};
 	}, []);
 
-	useEffect(() => {
+	React.useEffect(() => {
 		const unlistenQuery = listen('slicer:query-project', () => {
 			void emit('slicer:project-state', !!data);
 		});
@@ -180,48 +183,66 @@ export const Toolbar = () => {
 
 	const handleOptimize = () => {
 		setOptimizerOpen(true);
-		setOptimizerResult(null);
+		setOptimizerOutcome(null);
 		setOptimizerProgress({ total: 0, current: 0, message: 'Ready to optimize' });
 	};
 
-	const runOptimization = async () => {
-		if (!data) return;
+	const runOptimizer = async <T extends OptimizeReport>(
+		run: OptimizerRun,
+		execute: (data: AssetData, onProgress: OptimizeProgress) => Promise<T>
+	): Promise<T | null> => {
+		if (!data) return null;
 
-		setIsOptimizing(true);
-		if (!originalSprPath) {
-			setOriginalSprPath(data.sprPath);
+		const hasUnsavedEdits = modifiedSinceCompile.size > 0 || modifiedSprites.size > 0;
+		if (hasUnsavedEdits && getFormat(data.formatId ?? 'tibia')?.optimizerReadsDisk) {
+			toast({
+				variant: 'destructive',
+				title: 'Compile your changes first',
+				description: 'The optimizer reads the saved SPR file, so edits that were not compiled would be lost.'
+			});
+			return null;
 		}
 
+		setOptimizerRun(run);
 		try {
-			const result = await optimizeSprites(data, (message, current, total) => {
+			const report = await execute(data, (message, current, total) => {
 				setOptimizerProgress({ total, message, current });
 			});
-
-			setOptimizerResult(result);
-
-			const newData = { ...data };
-			newData.sprPath = result.tempPath;
-			newData.spritesCount = result.newTotal;
-
-			setData(newData, null as any);
-
-			toast({
-				title: 'Optimization Complete',
-				description: `Removed ${result.removedCount} sprites. New total: ${result.newTotal}. Click Compile to save changes.`
-			});
-
-			markDatDirty();
-			notifyDataChanged();
+			setOptimizerOutcome({ run, report });
+			return report;
 		} catch (error) {
 			toast({
 				variant: 'destructive',
-				title: 'Optimization Failed',
-				description: error instanceof Error ? error.message : 'Unknown error'
+				description: errorToString(error),
+				title: run === 'preview' ? 'Preview Failed' : 'Optimization Failed'
 			});
 			setOptimizerOpen(false);
+			return null;
 		} finally {
-			setIsOptimizing(false);
+			setOptimizerRun(null);
 		}
+	};
+
+	const previewOptimization = async () => {
+		await runOptimizer('preview', previewOptimizeSprites);
+	};
+
+	const runOptimization = async () => {
+		const result = await runOptimizer('optimize', optimizeSprites);
+		if (!data || !result) return;
+
+		if (!originalSprPath) {
+			setOriginalSprPath(data.sprPath);
+		}
+		setData({ ...data, sprPath: result.tempPath, spritesCount: result.newTotal }, null as any);
+
+		toast({
+			title: 'Optimization Complete',
+			description: `Removed ${result.removedCount} sprites. New total: ${result.newTotal}. Click Compile to save changes.`
+		});
+
+		markDatDirty();
+		notifyDataChanged();
 	};
 
 	const handleFolderSelect = async (
@@ -1005,12 +1026,13 @@ export const Toolbar = () => {
 			<SettingsDialog open={settingsDialogOpen} onOpenChange={setSettingsDialogOpen} />
 			<SpriteOptimizerDialog
 				open={optimizerOpen}
-				result={optimizerResult}
-				isOptimizing={isOptimizing}
+				running={optimizerRun}
+				outcome={optimizerOutcome}
 				onOptimize={runOptimization}
 				progress={optimizerProgress}
+				onPreview={previewOptimization}
 				onOpenChange={(open) => {
-					if (isOptimizing) return;
+					if (optimizerRun) return;
 					setOptimizerOpen(open);
 				}}
 			/>

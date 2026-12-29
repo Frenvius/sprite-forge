@@ -1,4 +1,4 @@
-import type { OptimizeResult } from './registry';
+import type { OptimizeReport, OptimizeResult, OptimizeProgress } from './registry';
 
 import { getFormat } from './registry';
 import { type AssetData } from './tibia/types';
@@ -18,10 +18,13 @@ export async function loadSpritesLz4(data: AssetData, ids: number[]): Promise<vo
 	if (h.loadSprites) return h.loadSprites(data, ids);
 }
 
-export async function optimizeSprites(
-	data: AssetData,
-	onProgress?: (m: string, c: number, t: number) => void
-): Promise<OptimizeResult> {
+export async function previewOptimizeSprites(data: AssetData, onProgress?: OptimizeProgress): Promise<OptimizeReport> {
+	const h = handlerOf(data);
+	if (!h?.previewOptimize) throw new Error(`format '${data.formatId ?? 'tibia'}' has no optimizer preview`);
+	return h.previewOptimize(data, onProgress);
+}
+
+export async function optimizeSprites(data: AssetData, onProgress?: OptimizeProgress): Promise<OptimizeResult> {
 	const h = handlerOf(data);
 	if (!h?.optimize) throw new Error(`format '${data.formatId ?? 'tibia'}' has no optimizer`);
 	return h.optimize(data, onProgress);

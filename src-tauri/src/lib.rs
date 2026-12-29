@@ -22,7 +22,7 @@ pub mod dat_reader;
 use dat_reader::{DatReader, encode_dat_to_binary};
 
 mod optimizer;
-use optimizer::{optimize_sprites_rust, apply_optimization};
+use optimizer::{preview_optimization, optimize_sprites_rust, apply_optimization};
 
 mod sprite_protocol;
 
@@ -926,7 +926,7 @@ fn write_dat_bin(request: tauri::ipc::Request) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn copy_spr_file_with_mods(request: tauri::ipc::Request) -> Result<(), String> {
+fn copy_spr_file_with_mods(request: tauri::ipc::Request, spr_state: tauri::State<SprManagerState>) -> Result<(), String> {
     fn take<'a>(bytes: &'a [u8], o: &mut usize, n: usize) -> Result<&'a [u8], String> {
         if *o + n > bytes.len() {
             return Err(format!("SPR copy buffer truncated at offset {}", *o));
@@ -952,7 +952,10 @@ fn copy_spr_file_with_mods(request: tauri::ipc::Request) -> Result<(), String> {
 
     let modifications = parse_sprites_buffer(&bytes[o..])?;
 
-    copy_spr_with_modifications(&source_path, &dest_path, extended, signature, target_count, modifications)
+    let mut manager = spr_state.lock().map_err(|e| format!("Lock error: {}", e))?;
+    manager.rewrite_file(&dest_path, || {
+        copy_spr_with_modifications(&source_path, &dest_path, extended, signature, target_count, modifications)
+    })
 }
 
 fn parse_sprites_buffer(buffer: &[u8]) -> Result<Vec<SpriteWrite>, String> {
@@ -1024,7 +1027,7 @@ fn parse_sprites_buffer(buffer: &[u8]) -> Result<Vec<SpriteWrite>, String> {
 }
 
 #[tauri::command]
-fn update_spr_sprites_bin(request: tauri::ipc::Request) -> Result<(), String> {
+fn update_spr_sprites_bin(request: tauri::ipc::Request, spr_state: tauri::State<SprManagerState>) -> Result<(), String> {
     let bytes = match request.body() {
         tauri::ipc::InvokeBody::Raw(b) => b.as_slice(),
         _ => return Err("update_spr_sprites_bin expects a raw binary payload".to_string()),
@@ -1044,7 +1047,8 @@ fn update_spr_sprites_bin(request: tauri::ipc::Request) -> Result<(), String> {
 
     let sprites = parse_sprites_buffer(&bytes[path_start + path_len..])?;
 
-    update_sprites_in_spr(&path, extended, sprites, sprites_count)
+    let mut manager = spr_state.lock().map_err(|e| format!("Lock error: {}", e))?;
+    manager.rewrite_file(&path, || update_sprites_in_spr(&path, extended, sprites, sprites_count))
 }
 
 #[tauri::command]
@@ -2780,6 +2784,7 @@ pub fn run() {
             clear_dat_data,
             write_sprite_png,
             read_sprite_png,
+            preview_optimization,
             optimize_sprites_rust,
             apply_optimization,
             export_object_sheet_rust,

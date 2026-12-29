@@ -21,20 +21,20 @@ export const REASON_META: Record<RemovedReason, ReasonMeta> = {
 		label: 'Blank',
 		dot: 'bg-zinc-400',
 		tile: 'border-zinc-500/50',
-		description: 'Sprite had no pixels. References pointing at it were cleared.'
+		description: 'Sprite has no pixels. References pointing at it are cleared.'
 	},
 	unused: {
 		icon: EyeOff,
 		label: 'Unused',
 		dot: 'bg-amber-400',
 		tile: 'border-amber-500/50',
-		description: 'No object referenced this sprite, so it was dropped from the file.'
+		description: 'No object references this sprite, so it is dropped from the file.'
 	},
 	duplicate: {
 		icon: Copy,
 		dot: 'bg-sky-400',
 		label: 'Duplicate',
 		tile: 'border-sky-500/50',
-		description: 'Pixel-identical to a sprite that was kept. References now point at the kept copy.'
+		description: 'Pixel-identical to a sprite that is kept. References point at the kept copy.'
 	}
 };

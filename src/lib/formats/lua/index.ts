@@ -10,13 +10,6 @@ import { getDefaultProfileId } from '~/lib/formats/tibia/serverAttributes';
 import { type ItemRow, serverItemsToAttrs, buildServerItemData } from './serverItems';
 import { ForgeThing, forgeThings, forgeListTools, forgeLoadAssets, forgeLoadItemdb } from '~/adapter/forge';
 import {
-	registerFormat,
-	type RemovedReason,
-	type RemovedSprite,
-	type FormatHandler,
-	type OptimizeResult
-} from '~/lib/formats/registry';
-import {
 	AssetData,
 	ThingType,
 	type Sprite,
@@ -26,6 +19,15 @@ import {
 	ThingCategory,
 	type CategoryDef
 } from '~/lib/formats/tibia/types';
+import {
+	registerFormat,
+	type RemovedReason,
+	type RemovedSprite,
+	type FormatHandler,
+	type OptimizeReport,
+	type OptimizeResult,
+	type OptimizeProgress
+} from '~/lib/formats/registry';
 
 async function loadSpritesScripted(data: AssetData, ids: number[]): Promise<void> {
 	const uncached = ids.filter((id) => id > 0 && !data.sprites.has(id));
@@ -49,13 +51,17 @@ function hashRgba(px: Uint8Array): string {
 	return h.toString(16) + ':' + px.length;
 }
 
-async function optimizeScripted(
-	data: AssetData,
-	onProgress?: (m: string, c: number, t: number) => void
-): Promise<OptimizeResult> {
-	const steps = 3;
-	let step = 0;
-	if (onProgress) onProgress('Scanning used sprites...', step++, steps);
+const OPTIMIZE_STEPS = 3;
+
+interface ScriptedOptimizePlan {
+	usedIds: number[];
+	report: OptimizeReport;
+	newIds: Map<number, number>;
+	canonical: Map<number, number>;
+}
+
+async function planScriptedOptimization(data: AssetData, onProgress?: OptimizeProgress): Promise<ScriptedOptimizePlan> {
+	onProgress?.('Scanning used sprites...', 0, OPTIMIZE_STEPS);
 
 	const used = new Set<number>();
 	const scan = (t: ThingType) => {
@@ -68,7 +74,7 @@ async function optimizeScripted(
 	if (usedIds.length === 0) throw new Error('Optimize aborted: no sprites referenced.');
 	await loadSpritesScripted(data, usedIds);
 
-	if (onProgress) onProgress('Deduplicating...', step++, steps);
+	onProgress?.('Deduplicating...', 1, OPTIMIZE_STEPS);
 
 	const oldTotal = data.spritesCount;
 	const byHash = new Map<string, number[]>();
@@ -95,45 +101,11 @@ async function optimizeScripted(
 		}
 	}
 
-	const canonNew = new Map<number, number>();
-	const newSprites = new Map<number, Sprite>();
-	let next = 1;
+	const newIds = new Map<number, number>();
 	for (const id of usedIds) {
 		const canon = canonical.get(id)!;
-		if (canon === 0) continue;
-		if (!canonNew.has(canon)) {
-			const nid = next++;
-			canonNew.set(canon, nid);
-			newSprites.set(nid, { ...data.sprites.get(canon)!, id: nid });
-		}
+		if (canon !== 0 && !newIds.has(canon)) newIds.set(canon, newIds.size + 1);
 	}
-
-	const finalRemap = new Map<number, number>();
-	for (const id of usedIds) finalRemap.set(id, canonNew.get(canonical.get(id)!) ?? 0);
-
-	const remap = (t: ThingType) => {
-		if (t.spriteIndex) t.spriteIndex = t.spriteIndex.map((id) => (id > 0 ? (finalRemap.get(id) ?? 0) : 0));
-		for (const g of t.frameGroupsData ?? []) {
-			if (g.spriteIndex) g.spriteIndex = g.spriteIndex.map((id) => (id > 0 ? (finalRemap.get(id) ?? 0) : 0));
-		}
-	};
-	for (const t of iterAllThings(data)) remap(t);
-
-	data.sprites.clear();
-	for (const [nid, sp] of newSprites) data.sprites.set(nid, sp);
-	data.spritesCount = next - 1;
-
-	const w = new Uint8Array(4 + newSprites.size * (4 + 4096));
-	const dv = new DataView(w.buffer);
-	dv.setUint32(0, newSprites.size, true);
-	let wo = 4;
-	for (const [nid, sp] of newSprites) {
-		dv.setUint32(wo, nid, true);
-		wo += 4;
-		w.set(sp.rgbaPixels, wo);
-		wo += 4096;
-	}
-	await invoke('forge_set_sprites', w);
 
 	const removed: RemovedSprite[] = [];
 	const removedByReason: Record<RemovedReason, number> = { empty: 0, unused: 0, duplicate: 0 };
@@ -151,15 +123,61 @@ async function optimizeScripted(
 		}
 	}
 
-	if (onProgress) onProgress('Optimization complete', steps, steps);
 	return {
-		removed,
-		oldTotal,
-		removedByReason,
-		newTotal: next - 1,
-		tempPath: data.sprPath!,
-		removedCount: Math.max(0, oldTotal - (next - 1))
+		newIds,
+		usedIds,
+		canonical,
+		report: {
+			removed,
+			oldTotal,
+			removedByReason,
+			newTotal: newIds.size,
+			removedCount: Math.max(0, oldTotal - newIds.size)
+		}
 	};
+}
+
+async function previewOptimizeScripted(data: AssetData, onProgress?: OptimizeProgress): Promise<OptimizeReport> {
+	const { report } = await planScriptedOptimization(data, onProgress);
+	onProgress?.('Preview ready, nothing was changed', OPTIMIZE_STEPS, OPTIMIZE_STEPS);
+	return report;
+}
+
+async function optimizeScripted(data: AssetData, onProgress?: OptimizeProgress): Promise<OptimizeResult> {
+	const { report, newIds, usedIds, canonical } = await planScriptedOptimization(data, onProgress);
+
+	const newSprites = new Map<number, Sprite>();
+	for (const [canon, nid] of newIds) newSprites.set(nid, { ...data.sprites.get(canon)!, id: nid });
+
+	const finalRemap = new Map<number, number>();
+	for (const id of usedIds) finalRemap.set(id, newIds.get(canonical.get(id)!) ?? 0);
+
+	const remap = (t: ThingType) => {
+		if (t.spriteIndex) t.spriteIndex = t.spriteIndex.map((id) => (id > 0 ? (finalRemap.get(id) ?? 0) : 0));
+		for (const g of t.frameGroupsData ?? []) {
+			if (g.spriteIndex) g.spriteIndex = g.spriteIndex.map((id) => (id > 0 ? (finalRemap.get(id) ?? 0) : 0));
+		}
+	};
+	for (const t of iterAllThings(data)) remap(t);
+
+	data.sprites.clear();
+	for (const [nid, sp] of newSprites) data.sprites.set(nid, sp);
+	data.spritesCount = report.newTotal;
+
+	const w = new Uint8Array(4 + newSprites.size * (4 + 4096));
+	const dv = new DataView(w.buffer);
+	dv.setUint32(0, newSprites.size, true);
+	let wo = 4;
+	for (const [nid, sp] of newSprites) {
+		dv.setUint32(wo, nid, true);
+		wo += 4;
+		w.set(sp.rgbaPixels, wo);
+		wo += 4096;
+	}
+	await invoke('forge_set_sprites', w);
+
+	onProgress?.('Optimization complete', OPTIMIZE_STEPS, OPTIMIZE_STEPS);
+	return { ...report, tempPath: data.sprPath! };
 }
 
 interface LuaCategoryRendering {
@@ -365,6 +383,7 @@ const makeHandler = (meta: LuaFormatMeta): FormatHandler => {
 		loadSprites: loadSpritesScripted,
 		alphaChannel: !!meta.alpha_channel,
 		loadSpritesLz4: loadSpritesScripted,
+		previewOptimize: previewOptimizeScripted,
 		loadDialogTitle: meta.load_dialog_title ?? `Select an ${meta.name} file`,
 
 		async compile(req) {

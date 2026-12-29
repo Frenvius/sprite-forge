@@ -213,8 +213,17 @@ impl SprManager {
         Ok(())
     }
 
-    pub fn pending_override_count(&self, path: &str) -> usize {
-        self.overrides.get(path).map(|m| m.len()).unwrap_or(0)
+    pub fn rewrite_file(&mut self, path: &str, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let open_as_extended = self.readers.remove(path).map(|reader| reader.header.extended);
+        let written = write();
+        let reopened = match open_as_extended {
+            Some(extended) => self.open_file(path.to_string(), extended).map(|_| ()),
+            None => Ok(()),
+        };
+
+        written?;
+        self.overrides.remove(path);
+        reopened
     }
 
     pub fn read_sprites_batch(&mut self, path: &str, start_id: u32, count: u32) -> Result<Vec<SpriteData>, String> {
@@ -562,5 +571,63 @@ mod tests {
 
         let back = decompress_to_rgba(&compress_to_rle(&px, true), true);
         assert_eq!(back, px);
+    }
+
+    fn sprite(id: u32, seed: u8) -> crate::spr_writer::SpriteWrite {
+        let mut px = vec![0u8; SPRITE_DATA_SIZE];
+        px[0..4].copy_from_slice(&[seed, 1, 2, 255]);
+        crate::spr_writer::SpriteWrite { id, is_empty: false, compressed_pixels: compress_to_rle(&px, false) }
+    }
+
+    fn open_manager_with_two_sprites(dir: &tempfile::TempDir) -> (SprManager, String) {
+        let path = dir.path().join("t.spr").to_string_lossy().to_string();
+        crate::spr_writer::write_spr_file(&path, 7, true, vec![sprite(1, 10), sprite(2, 20)]).unwrap();
+        let mut manager = SprManager::new();
+        manager.open_file(path.clone(), true).unwrap();
+        (manager, path)
+    }
+
+    #[test]
+    fn sprite_saved_in_place_is_readable_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, path) = open_manager_with_two_sprites(&dir);
+
+        manager
+            .rewrite_file(&path, || crate::spr_writer::update_sprites_in_spr(&path, true, vec![sprite(2, 99)], 2))
+            .unwrap();
+
+        let read = manager.read_sprites_list(&path, vec![2]).unwrap();
+        assert_eq!(read[0].compressed_pixels, sprite(2, 99).compressed_pixels);
+    }
+
+    #[test]
+    fn full_rewrite_replaces_open_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, path) = open_manager_with_two_sprites(&dir);
+
+        manager
+            .rewrite_file(&path, || {
+                crate::spr_writer::copy_spr_with_modifications(&path, &path, true, 7, 3, vec![sprite(3, 30)])
+            })
+            .unwrap();
+
+        let read = manager.read_sprites_list(&path, vec![3]).unwrap();
+        assert_eq!(read[0].compressed_pixels, sprite(3, 30).compressed_pixels);
+    }
+
+    #[test]
+    fn rewrite_drops_overrides_only_when_the_write_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, path) = open_manager_with_two_sprites(&dir);
+        let edited = SpriteData { id: 1, is_empty: false, compressed_pixels: sprite(1, 77).compressed_pixels };
+        manager.update_sprite(&path, 1, edited.clone()).unwrap();
+
+        assert!(manager.rewrite_file(&path, || Err("disk full".to_string())).is_err());
+        let after_failure = manager.read_sprites_list(&path, vec![1]).unwrap();
+        assert_eq!(after_failure[0].compressed_pixels, edited.compressed_pixels);
+
+        manager.rewrite_file(&path, || Ok(())).unwrap();
+        let after_success = manager.read_sprites_list(&path, vec![1]).unwrap();
+        assert_eq!(after_success[0].compressed_pixels, sprite(1, 10).compressed_pixels);
     }
 }

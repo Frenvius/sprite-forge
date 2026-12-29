@@ -10,21 +10,23 @@ export interface RemovedSprite {
 	reason: RemovedReason;
 }
 
-export interface OptimizeResult {
+export interface OptimizeReport {
 	oldTotal: number;
 	newTotal: number;
-	tempPath: string;
 	removedCount: number;
 	previewPath?: string;
-	removed?: RemovedSprite[];
-	removedByReason?: Record<RemovedReason, number>;
+	removed: RemovedSprite[];
+	removedByReason: Record<RemovedReason, number>;
+}
+
+export interface OptimizeResult extends OptimizeReport {
+	tempPath: string;
 }
 
 export type SpriteLoader = (data: AssetData, ids: number[]) => Promise<void>;
-export type SpriteOptimizer = (
-	data: AssetData,
-	onProgress?: (m: string, c: number, t: number) => void
-) => Promise<OptimizeResult>;
+export type OptimizeProgress = (message: string, current: number, total: number) => void;
+export type SpriteOptimizer = (data: AssetData, onProgress?: OptimizeProgress) => Promise<OptimizeResult>;
+export type OptimizePreviewer = (data: AssetData, onProgress?: OptimizeProgress) => Promise<OptimizeReport>;
 
 export interface LoadRequest {
 	datPath?: string;
@@ -76,7 +78,9 @@ export interface FormatHandler {
 	loadDialogTitle?: string;
 	loadSprites?: SpriteLoader;
 	optimize?: SpriteOptimizer;
+	optimizerReadsDisk?: boolean;
 	loadSpritesLz4?: SpriteLoader;
+	previewOptimize?: OptimizePreviewer;
 	companion?: { ext: string; label: string };
 	load(req: LoadRequest): Promise<LoadResult>;
 	compile(req: CompileRequest): Promise<CompileResult>;

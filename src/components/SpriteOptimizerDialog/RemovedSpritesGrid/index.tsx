@@ -9,12 +9,13 @@ import { REASONS, REASON_META, SECTION_LABEL } from '~/components/SpriteOptimize
 import { REMOVED_PREVIEW_LIMIT, useRemovedSpritePreview } from '~/usecase/hooks/useRemovedSpritePreview';
 
 interface RemovedSpritesGridProps {
+	label: string;
 	previewPath?: string;
 	removed: RemovedSprite[];
 	counts?: Record<RemovedReason, number>;
 }
 
-export function RemovedSpritesGrid({ counts, removed, previewPath }: RemovedSpritesGridProps) {
+export function RemovedSpritesGrid({ label, counts, removed, previewPath }: RemovedSpritesGridProps) {
 	const { data, spriteSize } = useAssetData();
 	const [filter, setFilter] = React.useState<null | RemovedReason>(null);
 
@@ -29,7 +30,7 @@ export function RemovedSpritesGrid({ counts, removed, previewPath }: RemovedSpri
 	return (
 		<div className="space-y-1.5">
 			<div className="flex items-center justify-between">
-				<span className={SECTION_LABEL}>Removed sprites</span>
+				<span className={SECTION_LABEL}>{label}</span>
 				<span className="text-[11px] tabular-nums text-muted-foreground">
 					{filtered.length === shown.length ? `${filtered.length} shown` : `${shown.length} of ${filtered.length} shown`}
 				</span>
