@@ -7,6 +7,7 @@ import { registerLuaFormats } from './lib/formats/lua';
 import { isLuaEnabled } from './usecase/util/luaSettings';
 import { tibiaHandler } from './lib/formats/tibia/handler';
 import { allFormats, registerFormat } from './lib/formats/registry';
+import { clientAssetsHandler } from './lib/formats/clientAssets/handler';
 import { setScriptedProfiles, type ScriptedProfile } from './lib/formats/tibia/serverAttributes';
 import { type CategoryDef, TIBIA_FORMAT_CONFIG, setVirtualCategoryResolver } from './lib/formats/tibia/types';
 
@@ -67,7 +68,10 @@ async function boot() {
 		}
 	}
 
-	if (clientVersions) registerFormat(tibiaHandler);
+	if (clientVersions) {
+		registerFormat(tibiaHandler);
+		registerFormat(clientAssetsHandler);
+	}
 	if (luaEnabled) await registerLuaFormats();
 
 	if (luaEnabled) {

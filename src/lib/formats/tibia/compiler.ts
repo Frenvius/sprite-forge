@@ -228,7 +228,7 @@ function collectThings(
 	return { maxId, minId, things };
 }
 
-function collectModifiedSprites(
+export function collectModifiedSprites(
 	data: AssetData,
 	modifiedItems: Map<string, { id: number; data: ThingType; category: ThingCategory }>
 ): Map<number, Sprite> {
@@ -406,16 +406,9 @@ export async function compileDatFile(path: string, data: AssetData): Promise<voi
 	await invoke('write_dat_bin', w.finish());
 }
 
-export async function compileSprFile(path: string, data: AssetData, modifiedSprites: Map<number, Sprite>): Promise<void> {
-	const w = new ByteWriter(1 << 20);
-	w.bool(data.extended);
-	w.u32(data.version.sprSignature);
-	w.u32(data.spritesCount);
-	w.str(data.sprPath ?? '');
-	w.str(path);
-
-	w.u32(modifiedSprites.size);
-	for (const id of modifiedSprites.keys()) {
+export function writeSpriteModifications(w: ByteWriter, data: AssetData, ids: ReadonlySet<number>): void {
+	w.u32(ids.size);
+	for (const id of ids) {
 		const sprite = data.sprites.get(id);
 		const isEmpty = sprite ? sprite.isEmpty : true;
 		const compressed = sprite && !isEmpty ? (sprite.compressedPixels ?? new Uint8Array(0)) : new Uint8Array(0);
@@ -424,6 +417,17 @@ export async function compileSprFile(path: string, data: AssetData, modifiedSpri
 		w.u32(compressed.length);
 		if (compressed.length > 0) w.bytes(compressed);
 	}
+}
+
+export async function compileSprFile(path: string, data: AssetData, modifiedSprites: Map<number, Sprite>): Promise<void> {
+	const w = new ByteWriter(1 << 20);
+	w.bool(data.extended);
+	w.u32(data.version.sprSignature);
+	w.u32(data.spritesCount);
+	w.str(data.sprPath ?? '');
+	w.str(path);
+
+	writeSpriteModifications(w, data, new Set(modifiedSprites.keys()));
 
 	await invoke('copy_spr_file_with_mods', w.finish());
 }

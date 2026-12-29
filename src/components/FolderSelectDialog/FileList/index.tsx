@@ -2,10 +2,8 @@ import type { FileListProps } from './types';
 
 import { Star, Folder, FileText } from 'lucide-react';
 
-import { allFormats } from '~/lib/formats/registry';
+import { formatByFileName } from '~/lib/formats/registry';
 import { entryType, pathString, pathsEqual, formatSize, formatModified } from '~/usecase/util/fileBrowserUtils';
-
-const singleFileExts = (): string[] => allFormats().flatMap((h) => (h.kind === 'file' ? h.exts : []));
 
 export const FileList = ({
 	error,
@@ -41,8 +39,7 @@ export const FileList = ({
 						const entryPath = currentPath.length === 0 ? entry.path : pathString([...currentPath, entry.name]);
 						const favorited = entry.is_dir && favorites.some((f) => pathsEqual(f.path, entryPath));
 						const matchesPick = !!pickExt && !entry.is_dir && entry.name.toLowerCase().endsWith('.' + pickExt);
-						const singleLoadable =
-							!entry.is_dir && singleFileExts().some((ext) => entry.name.toLowerCase().endsWith('.' + ext.toLowerCase()));
+						const singleLoadable = !entry.is_dir && !!formatByFileName(entry.name);
 						const disabled = !entry.is_dir && (pickExt ? !matchesPick : !singleLoadable);
 						const inert = !!pickExt && disabled;
 						const activeAsset = !pickExt && singleLoadable;

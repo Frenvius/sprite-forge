@@ -26,6 +26,8 @@ use optimizer::{preview_optimization, optimize_sprites_rust, apply_optimization}
 
 mod sprite_protocol;
 
+pub mod client_assets;
+
 mod similarity;
 use similarity::{SpriteSignature, signature_compressed};
 
@@ -2779,6 +2781,9 @@ pub fn run() {
             update_spr_sprites_bin,
             copy_spr_file_with_mods,
             parse_dat_file_bin,
+            client_assets::prepare_client_assets,
+            client_assets::parse_appearances_bin,
+            client_assets::classic_export::export_classic_spr,
             search_things_bin,
             find_similar_bin,
             clear_dat_data,

@@ -146,6 +146,26 @@ export interface Sprite {
 	compressedPixels?: Uint8Array;
 }
 
+export interface NpcOffer {
+	npc: string;
+	location: string;
+	buyPrice: number;
+	sellPrice: number;
+	currencyItem: number;
+	currencyName: string;
+}
+
+export interface ClientAttribute {
+	id: number;
+	values: number[];
+}
+
+export interface ClientDetails {
+	description: string;
+	npcOffers: NpcOffer[];
+	attributes: ClientAttribute[];
+}
+
 export interface ThingType {
 	id: number;
 	width: number;
@@ -240,6 +260,7 @@ export interface ThingType {
 
 	texturePatterns?: number[];
 	marketRestrictLevel: number;
+	clientDetails?: ClientDetails;
 	upgradeClassification?: number;
 	frameGroupsData?: FrameGroup[];
 	frameDurations: FrameDuration[];
@@ -281,14 +302,17 @@ export enum MarketCategory {
 	Swords = 20,
 	Potions = 10,
 	Shields = 13,
+	Quivers = 25,
 	Distance = 19,
 	Containers = 4,
 	Decoration = 5,
 	Valuables = 15,
 	Ammunition = 16,
 	Wands_Rods = 21,
+	Soul_Cores = 26,
 	Helmets_Hats = 7,
 	Tibia_Coins = 23,
+	Fist_Weapons = 27,
 	Premium_Scrolls = 22,
 	Creature_Products = 24
 }

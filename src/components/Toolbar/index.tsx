@@ -47,11 +47,11 @@ import { UpdateIndicator } from '~/components/UpdateIndicator';
 import { useTransfer } from '~/usecase/context/TransferContext';
 import { LuaScriptsDialog } from '~/components/LuaScriptsDialog';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
+import { useClassicExport } from '~/usecase/hooks/useClassicExport';
 import { FolderSelectDialog } from '~/components/FolderSelectDialog';
 import { useWindowControls } from '~/usecase/hooks/useWindowControls';
 import { useTemplateBridge } from '~/usecase/hooks/useTemplateBridge';
 import { useErrorDialog } from '~/usecase/context/ErrorDialogContext';
-import { getFormat, formatByConfigName } from '~/lib/formats/registry';
 import { ThemeSettingsDialog } from '~/components/ThemeSettingsDialog';
 import { VersionHistoryDialog } from '~/components/VersionHistoryDialog';
 import { usePanelSettings } from '~/usecase/context/PanelSettingsContext';
@@ -59,6 +59,7 @@ import { SpriteOptimizerDialog } from '~/components/SpriteOptimizerDialog';
 import { optimizeSprites, previewOptimizeSprites } from '~/lib/formats/sprites';
 import { Popover, PopoverContent, PopoverTrigger } from '~/components/ui/popover';
 import { NewAssetDialog, type NewAssetOptions } from '~/components/NewAssetDialog';
+import { getFormat, isReadOnlyFormat, formatByConfigName } from '~/lib/formats/registry';
 import { type AssetData, type ThingType, getCategoryMap, addSpritesBatch } from '~/lib/formats/tibia';
 import { addRecentLoad, getRecentLoads, type RecentLoad, clearRecentLoads } from '~/usecase/util/recentLoads';
 import {
@@ -95,6 +96,7 @@ export const Toolbar = () => {
 		createMissingServerItems
 	} = useAssetData();
 	useTemplateBridge();
+	const { exportClassic, canExportClassic } = useClassicExport();
 	const { settings, togglePanel } = usePanelSettings();
 	const { panels: luaPanels, toggle: toggleLua, isVisible: luaVisible } = useLuaPanels();
 	const { showError } = useErrorDialog();
@@ -302,11 +304,19 @@ export const Toolbar = () => {
 
 			const protectedPaths = ['Program Files', 'Program Files (x86)', 'Windows', 'System32', 'ProgramData'];
 
+			if (handler.readOnly) {
+				toast({
+					duration: 8000,
+					title: 'Opened as read-only',
+					description: `${handler.config.name} assets cannot be saved in place yet. Use File > Convert to 10.98 to write a .dat/.spr pair.`
+				});
+			}
+
 			const isProtectedLocation = protectedPaths.some((protectedPath) =>
 				selectedPath.toLowerCase().includes(protectedPath.toLowerCase())
 			);
 
-			if (isProtectedLocation) {
+			if (isProtectedLocation && !handler.readOnly) {
 				toast({
 					duration: 8000,
 					variant: 'default',
@@ -416,7 +426,18 @@ export const Toolbar = () => {
 		await appWindow.close();
 	};
 
+	const isReadOnly = isReadOnlyFormat(data?.formatId);
+
 	const handleCompile = async () => {
+		if (isReadOnly) {
+			toast({
+				variant: 'destructive',
+				title: 'Read-only format',
+				description: `${formatConfig.name} assets cannot be saved in place yet. Use File > Convert to 10.98 instead.`
+			});
+			return;
+		}
+
 		const isFreshProject = !!data && (!data.datPath || !data.sprPath);
 
 		if (isFreshProject) {
@@ -794,12 +815,18 @@ export const Toolbar = () => {
 							<MenubarItem
 								onSelect={() => void handleCompile()}
 								className={cn(hasModifiedItems() && 'text-primary')}
-								disabled={!data || (!hasModifiedItems() && !!data.datPath && !!data.sprPath && !originalSprPath)}
+								disabled={!data || isReadOnly || (!hasModifiedItems() && !!data.datPath && !!data.sprPath && !originalSprPath)}
 							>
 								<HardDrive className="mr-2 h-3.5 w-3.5" />
 								Compile
 								<MenubarShortcut>Ctrl+S</MenubarShortcut>
 							</MenubarItem>
+							{canExportClassic && (
+								<MenubarItem disabled={isLoading} onSelect={() => void exportClassic()}>
+									<HardDrive className="mr-2 h-3.5 w-3.5" />
+									Convert to 10.98 (.dat/.spr)…
+								</MenubarItem>
+							)}
 							<MenubarItem disabled={!data} onSelect={() => setVersionHistoryOpen(true)}>
 								<History className="mr-2 h-3.5 w-3.5" />
 								Version History
@@ -819,7 +846,7 @@ export const Toolbar = () => {
 					<MenubarMenu>
 						<MenubarTrigger onMouseDown={stop}>Tools</MenubarTrigger>
 						<MenubarContent onMouseDown={stop}>
-							<MenubarItem onSelect={handleOptimize} disabled={!data || isLoading}>
+							<MenubarItem onSelect={handleOptimize} disabled={!data || isLoading || isReadOnly}>
 								<Sparkles className="mr-2 h-3.5 w-3.5" />
 								Optimize
 							</MenubarItem>

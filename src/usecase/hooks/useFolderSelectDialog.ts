@@ -2,7 +2,7 @@ import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { join, dirname } from '@tauri-apps/api/path';
 
-import { getFormat, allFormats } from '~/lib/formats/registry';
+import { getFormat, formatByFileName } from '~/lib/formats/registry';
 import {
 	readOtfiFile,
 	readDatHeader,
@@ -48,11 +48,17 @@ const assetExtOf = (name: string): null | 'dat' | 'spr' | 'otfi' => {
 	return null;
 };
 
-const singleFormatOf = (name: string): null | string => {
-	const lower = name.toLowerCase();
-	for (const handler of allFormats()) {
-		if (handler.kind !== 'file') continue;
-		if (handler.exts.some((ext) => lower.endsWith('.' + ext.toLowerCase()))) return handler.id;
+const singleFormatOf = (name: string): null | string => formatByFileName(name)?.id ?? null;
+
+interface PickedSingle {
+	name: string;
+	formatId: string;
+}
+
+const detectSingle = (entries: DirEntry[]): null | PickedSingle => {
+	for (const entry of entries) {
+		const handler = entry.is_dir ? undefined : formatByFileName(entry.name);
+		if (handler?.fileName) return { name: entry.name, formatId: handler.id };
 	}
 	return null;
 };
@@ -196,7 +202,7 @@ export const useFolderSelectDialog = ({
 	const [serverFiles, setServerFiles] = React.useState<{ otb: boolean; xml: boolean }>({ otb: false, xml: false });
 	const [includeServer, setIncludeServer] = React.useState(true);
 	const [pickedFile, setPickedFile] = React.useState<null | string>(null);
-	const [pickedSingle, setPickedSingle] = React.useState<null | { name: string; formatId: string }>(null);
+	const [clickedSingle, setClickedSingle] = React.useState<null | PickedSingle>(null);
 	const [companionPath, setCompanionPath] = React.useState<null | string>(null);
 	const [customOtb, setCustomOtb] = React.useState<null | {
 		label: string;
@@ -223,6 +229,8 @@ export const useFolderSelectDialog = ({
 
 	const resolved = React.useMemo(() => resolveAssets(entries, assetBase), [entries, assetBase]);
 	const hasTibiaFiles = !!(resolved.datName && resolved.sprName);
+	const detectedSingle = React.useMemo(() => (hasTibiaFiles ? null : detectSingle(entries)), [entries, hasTibiaFiles]);
+	const pickedSingle = clickedSingle ?? detectedSingle;
 
 	const activeNames = React.useMemo(() => {
 		const set = new Set<string>();
@@ -426,7 +434,7 @@ export const useFolderSelectDialog = ({
 
 	React.useEffect(() => {
 		setPickedFile(null);
-		setPickedSingle(null);
+		setClickedSingle(null);
 		setAssetBase(null);
 		setIncludeServer(true);
 	}, [currentPathString]);
@@ -552,7 +560,7 @@ export const useFolderSelectDialog = ({
 		}
 		if (!entry.is_dir) {
 			const formatId = singleFormatOf(entry.name);
-			setPickedSingle(formatId ? { formatId, name: entry.name } : null);
+			setClickedSingle(formatId ? { formatId, name: entry.name } : null);
 			if (assetExtOf(entry.name)) setAssetBase(stripAssetExt(entry.name));
 		}
 	};

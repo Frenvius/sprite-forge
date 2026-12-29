@@ -7,7 +7,7 @@ use tauri::Emitter;
 use crate::spr_manager::{SprFileReader, SprManagerState};
 use crate::spr_writer::{write_spr_file, SpriteWrite};
 
-type PixelHash = [u8; 20];
+pub(crate) type PixelHash = [u8; 20];
 
 struct OptimizeRequest {
     path: String,
@@ -30,10 +30,10 @@ struct RemovedSprite {
     reason: RemovalReason,
 }
 
-struct OptimizationPlan {
+pub(crate) struct OptimizationPlan {
     old_total: u32,
-    kept: Vec<u32>,
-    remap: BTreeMap<u32, u32>,
+    pub(crate) kept: Vec<u32>,
+    pub(crate) remap: BTreeMap<u32, u32>,
     removed: Vec<RemovedSprite>,
 }
 
@@ -75,7 +75,7 @@ fn hash_sprites(reader: &SprFileReader) -> Result<Vec<Option<PixelHash>>, String
         .collect()
 }
 
-fn plan_optimization(hashes: &[Option<PixelHash>], used_ids: &[u32]) -> OptimizationPlan {
+pub(crate) fn plan_optimization(hashes: &[Option<PixelHash>], used_ids: &[u32]) -> OptimizationPlan {
     let old_total = hashes.len() as u32;
 
     let mut first_by_hash: HashMap<PixelHash, u32> = HashMap::with_capacity(hashes.len());

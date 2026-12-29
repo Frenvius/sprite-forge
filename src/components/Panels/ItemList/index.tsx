@@ -178,7 +178,7 @@ export const ItemList = ({ dragHandle }: { dragHandle?: DragHandleProps }) => {
 
 									const displayId = toDisplayId(formatConfig, selectedCategory, id);
 									const server = showServerInfo ? getServerItemsForClient(id)[0] : undefined;
-									const displayName = server?.nameXml || server?.name || (item.isMarketItem ? item.marketName : '') || '';
+									const displayName = server?.nameXml || server?.name || item.marketName || '';
 
 									return (
 										<ContextMenu key={id}>
@@ -257,11 +257,11 @@ export const ItemList = ({ dragHandle }: { dragHandle?: DragHandleProps }) => {
 																		Server Id: {server.serverId}
 																	</div>
 																) : (
-																	((item.isMarketItem && item.marketName) || item.stackable) && (
+																	(item.marketName || item.stackable) && (
 																		<div className="text-[9px] text-muted-foreground leading-tight truncate">
-																			{item.isMarketItem && item.marketName ? item.marketName : ''}
-																			{item.isMarketItem && item.marketName && item.stackable ? ' • ' : ''}
-																			{item.stackable && !item.marketName ? 'Stackable' : ''}
+																			{item.marketName}
+																			{item.marketName && item.stackable ? ' • ' : ''}
+																			{item.stackable ? 'Stackable' : ''}
 																		</div>
 																	)
 																)}

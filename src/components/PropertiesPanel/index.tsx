@@ -68,7 +68,7 @@ export const PropertiesPanel = ({ embed }: PropertiesPanelProps) => {
 						{embed
 							? embed.title
 							: `${categoryTitle(formatConfig, c.itemCategory)} Properties - ID ${draftItem.id}${
-									draftItem.isMarketItem && draftItem.marketName ? ` - ${draftItem.marketName}` : ''
+									draftItem.marketName ? ` - ${draftItem.marketName}` : ''
 								}`}
 					</h2>
 					{embed?.headerExtra && <div className="ml-auto flex items-center gap-2">{embed.headerExtra}</div>}

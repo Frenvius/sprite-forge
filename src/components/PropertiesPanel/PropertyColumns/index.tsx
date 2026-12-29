@@ -9,6 +9,7 @@ import { Button } from '~/components/ui/button';
 import { SchemaSection } from './SchemaRenderer';
 import { TibiaColorPicker } from '~/components/TibiaColorPicker';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
+import { ClientDetails } from '~/components/PropertiesPanel/ClientDetails';
 import { usePropertiesContext } from '~/usecase/context/PropertiesContext';
 
 export const PropertyColumns = () => {
@@ -105,6 +106,8 @@ export const PropertyColumns = () => {
 					return renderOutfitAddons();
 				case 'outfit-colors':
 					return renderOutfitColors();
+				case 'client-details':
+					return item?.clientDetails ? <ClientDetails key={entry.id} details={item.clientDetails} /> : null;
 				default:
 					return null;
 			}
