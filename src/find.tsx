@@ -2,8 +2,8 @@ import { createRoot } from 'react-dom/client';
 
 import FindApp from './FindApp';
 import './index.css';
-import { tibiaHandler } from './lib/formats/tibia/handler';
 import { registerFormat } from './lib/formats/registry';
+import { tibiaHandler } from './lib/formats/tibia/handler';
 
 registerFormat(tibiaHandler);
 

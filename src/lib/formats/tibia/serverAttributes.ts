@@ -22,7 +22,7 @@ export interface AttrDef {
 	values?: AttrOption[];
 }
 
-function toOptions(raw: unknown): AttrOption[] | undefined {
+function toOptions(raw: unknown): undefined | AttrOption[] {
 	if (!Array.isArray(raw) || raw.length === 0) return undefined;
 	const out: AttrOption[] = [];
 	for (const entry of raw) {
@@ -108,7 +108,7 @@ export interface ScriptedProfile {
 		type?: string;
 		tag?: boolean;
 		category?: string;
-		values?: Array<string | number | { value: string | number; label?: string }>;
+		values?: Array<string | number | { label?: string; value: string | number }>;
 	}>;
 }
 
@@ -121,8 +121,8 @@ export function setScriptedProfiles(profiles: ScriptedProfile[], hideBuiltinProf
 				.filter((a) => typeof a?.key === 'string' && a.key.length > 0)
 				.map((a) => ({
 					key: a.key,
-					values: toOptions(a.values),
 					tag: a.tag === true,
+					values: toOptions(a.values),
 					category: a.category || 'General',
 					type: a.type === 'number' || a.type === 'boolean' ? a.type : 'string'
 				}));
