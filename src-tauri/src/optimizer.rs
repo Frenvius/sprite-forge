@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use sha1::{Sha1, Digest};
+use rayon::prelude::*;
 use crate::spr_manager::{SprManagerState, SprFileReader};
 use crate::spr_writer::SpriteWrite;
 
@@ -7,7 +8,7 @@ use crate::spr_writer::SpriteWrite;
 pub async fn optimize_sprites_rust(
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
-    _spr_state: tauri::State<'_, SprManagerState>,
+    spr_state: tauri::State<'_, SprManagerState>,
 ) -> Result<tauri::ipc::Response, String> {
     let bytes = match request.body() {
         tauri::ipc::InvokeBody::Raw(b) => b.as_slice(),
@@ -24,58 +25,75 @@ pub async fn optimize_sprites_rust(
     let path = String::from_utf8_lossy(&bytes[3..3 + path_len]).into_owned();
     let used_ids_blob: Vec<u8> = bytes[3 + path_len..].to_vec();
 
-    let path_clone = path.clone();
-    let used_ids_blob_clone = used_ids_blob.clone();
-    
+    {
+        let manager = spr_state.lock().map_err(|e| format!("Lock error: {}", e))?;
+        let pending = manager.pending_override_count(&path);
+        if pending > 0 {
+            return Err(format!(
+                "Cannot optimize: {} unsaved sprite edit(s) pending. Save changes first.",
+                pending
+            ));
+        }
+    }
+
     let app_handle = app.clone();
-    
+
     let (remap_blob, removed_blob, reason_counts, removed_count, old_total, new_total, temp_path) = tauri::async_runtime::spawn_blocking(move || {
         use tauri::Emitter;
-        
-        let reader = SprFileReader::open(&path_clone, extended)
+
+        let reader = SprFileReader::open(&path, extended)
             .map_err(|e| format!("Failed to open SPR file: {}", e))?;
-            
+
         let header = reader.get_header();
         let old_total = header.sprite_count;
         let signature = header.signature;
-        
-        let used_set: HashSet<u32> = used_ids_blob_clone
+
+        let used_set: HashSet<u32> = used_ids_blob
             .chunks_exact(4)
             .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .filter(|&id| id != 0 && id <= old_total)
             .collect();
 
-        let mut hashes: HashMap<[u8; 20], u32> = HashMap::new();
-        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let _ = app_handle.emit("optimizer-progress", format!("Hashing {} sprites...", old_total));
+
+        let hash_results: Vec<(u32, Option<([u8; 20], Vec<u8>)>)> = (1..=old_total)
+            .into_par_iter()
+            .map(|id| -> Result<(u32, Option<([u8; 20], Vec<u8>)>), String> {
+                let sprite = reader.read_sprite(id)
+                    .map_err(|e| format!("Failed to read sprite {}: {}", id, e))?;
+                if sprite.is_empty {
+                    Ok((id, None))
+                } else {
+                    let mut hasher = Sha1::new();
+                    hasher.update(&sprite.compressed_pixels);
+                    let digest: [u8; 20] = hasher.finalize().into();
+                    Ok((id, Some((digest, sprite.compressed_pixels))))
+                }
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+
+        let _ = app_handle.emit("optimizer-progress", "Deduplicating...");
+
+        let mut hashes: HashMap<[u8; 20], u32> = HashMap::with_capacity(old_total as usize);
+        let mut remap: HashMap<u32, u32> = HashMap::with_capacity(old_total as usize);
         let mut unique_sprites: HashMap<u32, Vec<u8>> = HashMap::new();
         let mut empty_ids: HashSet<u32> = HashSet::new();
 
-        for id in 1..=old_total {
-            if id % 1000 == 0 {
-                let _ = app_handle.emit("optimizer-progress", format!("Hashing sprites: {}/{}", id, old_total));
-            }
-
-            let sprite = reader.read_sprite(id)
-                .map_err(|e| format!("Failed to read sprite {}: {}", id, e))?;
-
-            if sprite.is_empty {
-                empty_ids.insert(id);
-                continue;
-            }
-
-            let mut hasher = Sha1::new();
-            hasher.update(&sprite.compressed_pixels);
-            let digest: [u8; 20] = hasher.finalize().into();
-
-            if let Some(&canonical_id) = hashes.get(&digest) {
-                remap.insert(id, canonical_id);
-            } else {
-                hashes.insert(digest, id);
-                remap.insert(id, id);
-                unique_sprites.insert(id, sprite.compressed_pixels);
+        for (id, data) in hash_results {
+            match data {
+                None => { empty_ids.insert(id); }
+                Some((digest, pixels)) => {
+                    if let Some(&canonical_id) = hashes.get(&digest) {
+                        remap.insert(id, canonical_id);
+                    } else {
+                        hashes.insert(digest, id);
+                        remap.insert(id, id);
+                        unique_sprites.insert(id, pixels);
+                    }
+                }
             }
         }
-        
+
         let _ = app_handle.emit("optimizer-progress", "Filtering unused sprites...");
 
         let mut final_remap: BTreeMap<u32, u32> = BTreeMap::new();
@@ -96,14 +114,12 @@ pub async fn optimize_sprites_rust(
         let mut canonical_to_new: HashMap<u32, u32> = HashMap::new();
 
         for id in 1..=old_total {
-            if unique_sprites.contains_key(&id) && used_canonical_ids.contains(&id) {
-                let new_id = new_id_counter;
-                new_id_counter += 1;
-
-                canonical_to_new.insert(id, new_id);
-
-                if let Some(pixels) = unique_sprites.get(&id) {
-                    new_sprites.push((new_id, pixels.clone()));
+            if used_canonical_ids.contains(&id) {
+                if let Some(pixels) = unique_sprites.remove(&id) {
+                    let new_id = new_id_counter;
+                    new_id_counter += 1;
+                    canonical_to_new.insert(id, new_id);
+                    new_sprites.push((new_id, pixels));
                 }
             }
         }

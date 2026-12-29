@@ -213,6 +213,10 @@ impl SprManager {
         Ok(())
     }
 
+    pub fn pending_override_count(&self, path: &str) -> usize {
+        self.overrides.get(path).map(|m| m.len()).unwrap_or(0)
+    }
+
     pub fn read_sprites_batch(&mut self, path: &str, start_id: u32, count: u32) -> Result<Vec<SpriteData>, String> {
         let ids: Vec<u32> = (start_id..=(start_id + count - 1)).collect();
         self.read_sprites_list(path, ids)
