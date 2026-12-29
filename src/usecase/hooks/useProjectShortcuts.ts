@@ -1,5 +1,7 @@
 import React from 'react';
 
+import { isDialogOpen } from '~/usecase/util/keyboardTarget';
+
 interface ProjectShortcuts {
 	open: () => void;
 	save: () => void;
@@ -15,8 +17,7 @@ export const useProjectShortcuts = (shortcuts: ProjectShortcuts): void => {
 			const key = event.key.toLowerCase();
 			if (key !== 's' && key !== 'o') return;
 			event.preventDefault();
-			const isDialogOpen = !!document.querySelector('[role="dialog"], [role="alertdialog"]');
-			if (event.repeat || isDialogOpen) return;
+			if (event.repeat || isDialogOpen()) return;
 			if (key === 's') shortcutsRef.current.save();
 			else shortcutsRef.current.open();
 		};
