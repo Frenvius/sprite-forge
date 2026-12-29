@@ -1,6 +1,6 @@
 import type { Sprite, AssetData, ThingType, ServerItem, FormatConfig, ThingCategory } from '~/lib/formats/tibia';
 
-import { getCategoryMap, setCategoryCount, getCategoryStartId, resolveBaseCategory } from '~/lib/formats/tibia';
+import { usesClientIds, getCategoryMap, setCategoryCount, getCategoryStartId, resolveBaseCategory } from '~/lib/formats/tibia';
 
 export interface ThingRef {
 	id: number;
@@ -86,18 +86,30 @@ export const captureEdit = (data: AssetData, scope: EditScope): EditSnapshot => 
 	return snapshot;
 };
 
-const addCreatedThings = (before: EditSnapshot, after: EditSnapshot): void => {
+type WasCreated = (serverId: number) => boolean;
+
+const createdServerItems = (data: AssetData, before: EditSnapshot, after: EditSnapshot): WasCreated => {
+	if (!data.serverItems || !usesClientIds(data.serverItems)) return (serverId) => serverId > before.maxServerId;
+	const unlinkedBefore = Array.from(after.things.values()).filter(
+		({ id, category }) => isItem(category) && !before.clientLinks.get(id)?.includes(id)
+	);
+	const createdIds = new Set(unlinkedBefore.map(({ id }) => id));
+	return (serverId) => createdIds.has(serverId);
+};
+
+const addCreatedThings = (before: EditSnapshot, after: EditSnapshot, wasCreated: WasCreated): void => {
 	for (const [key, { id, category }] of after.things) {
 		if (before.things.has(key)) continue;
 		before.things.set(key, { id, category, thing: null });
-		const linked = after.clientLinks.get(id)?.filter((serverId) => serverId <= before.maxServerId) ?? [];
-		if (after.clientLinks.has(id)) before.clientLinks.set(id, linked.length > 0 ? linked : null);
+		if (!isItem(category) || !after.clientLinks.has(id)) continue;
+		const linked = after.clientLinks.get(id)?.filter((serverId) => !wasCreated(serverId)) ?? [];
+		before.clientLinks.set(id, linked.length > 0 ? linked : null);
 	}
 };
 
-const addCreatedServerItems = (before: EditSnapshot, after: EditSnapshot): void => {
+const addCreatedServerItems = (before: EditSnapshot, after: EditSnapshot, wasCreated: WasCreated): void => {
 	for (const [id, item] of after.serverItems) {
-		if (!before.serverItems.has(id)) before.serverItems.set(id, id > before.maxServerId ? null : item);
+		if (!before.serverItems.has(id)) before.serverItems.set(id, wasCreated(id) ? null : item);
 	}
 };
 
@@ -107,8 +119,9 @@ export const completeEdit = (data: AssetData, before: EditSnapshot, created: Edi
 		spriteIds: [...before.sprites.keys(), ...(created.spriteIds ?? [])],
 		serverIds: [...before.serverItems.keys(), ...(created.serverIds ?? [])]
 	});
-	addCreatedThings(before, after);
-	addCreatedServerItems(before, after);
+	const wasCreated = createdServerItems(data, before, after);
+	addCreatedThings(before, after, wasCreated);
+	addCreatedServerItems(before, after, wasCreated);
 	for (const id of after.sprites.keys()) if (!before.sprites.has(id)) before.sprites.set(id, null);
 	return after;
 };

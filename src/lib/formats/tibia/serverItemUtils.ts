@@ -1,7 +1,14 @@
 import type { ThingType } from './types';
 import type { XmlAttr, ServerItem, ServerItemData } from './otb';
 
-import { createServerItem, SERVER_ITEM_TYPE, serverIdAllocator, createServerItemFromThing } from './otb';
+import {
+	applyXmlEntry,
+	usesClientIds,
+	createServerItem,
+	SERVER_ITEM_TYPE,
+	serverIdAllocator,
+	createServerItemFromThing
+} from './otb';
 
 const highestServerId = (serverItems: ServerItemData): number => {
 	let highest = 0;
@@ -45,8 +52,9 @@ export function duplicateServerItemsForClient(
 	const newServerIds: number[] = [];
 	for (const sourceServerId of sourceServerIds) {
 		const source = serverItems.items.get(sourceServerId);
-		const serverId = source ? nextServerId() : null;
-		if (!source || serverId === null) continue;
+		if (!source) continue;
+		const serverId = usesClientIds(serverItems) ? targetClientId : nextServerId();
+		if (serverId === null) continue;
 
 		const duplicate = cloneServerItemForClient(source, serverId, targetClientId);
 		serverItems.items.set(duplicate.serverId, duplicate);
@@ -67,9 +75,11 @@ export function linkNewServerItem(
 	nextServerId = serverIdAllocator(serverItems)
 ): boolean {
 	if (serverItems.byClientId.get(thing.id)?.length) return false;
-	const serverId = nextServerId();
+	const serverId = usesClientIds(serverItems) ? thing.id : nextServerId();
 	if (serverId === null) return false;
-	serverItems.items.set(serverId, createServerItemFromThing(thing, serverId, clientVersion));
+	const item = createServerItemFromThing(thing, serverId, clientVersion);
+	if (usesClientIds(serverItems)) applyXmlEntry(item, serverItems.xmlOrphans?.get(serverId));
+	serverItems.items.set(serverId, item);
 	serverItems.byClientId.set(thing.id, [serverId]);
 	return true;
 }
@@ -85,6 +95,11 @@ export function relinkServerItem(serverItems: ServerItemData, item: ServerItem, 
 export function removeServerItemsForClients(serverItems: ServerItemData, clientIds: number[]): void {
 	const toRemove = new Set(clientIds.flatMap((clientId) => serverItems.byClientId.get(clientId) ?? []));
 	for (const clientId of clientIds) serverItems.byClientId.delete(clientId);
+
+	if (usesClientIds(serverItems)) {
+		for (const serverId of toRemove) serverItems.items.delete(serverId);
+		return;
+	}
 
 	for (let last = highestServerId(serverItems); toRemove.delete(last); last = highestServerId(serverItems)) {
 		serverItems.items.delete(last);

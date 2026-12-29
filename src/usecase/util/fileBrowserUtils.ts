@@ -39,6 +39,9 @@ export function pathString(segments: string[]): string {
 	return [head, ...segments.slice(1)].join('\\').replace(/\\+/g, '\\');
 }
 
+export const hasExtension = (name: string, extensions: string[]): boolean =>
+	extensions.some((extension) => name.toLowerCase().endsWith(`.${extension.toLowerCase()}`));
+
 export function pathSegments(p: string): string[] {
 	return p.split(/[\\/]+/).filter(Boolean);
 }

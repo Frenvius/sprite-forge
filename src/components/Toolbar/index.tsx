@@ -327,7 +327,11 @@ export const Toolbar = () => {
 			);
 
 			const unreadableServerFile =
-				serverPaths?.otbPath && !loaded.serverItems ? 'items.otb' : loaded.serverItems?.xmlUnreadable ? 'items.xml' : null;
+				serverPaths?.otbPath && !loaded.serverItems
+					? 'items.otb'
+					: loaded.serverItems?.xmlUnreadable || (serverPaths?.xmlPath && !loaded.serverItems)
+						? 'items.xml'
+						: null;
 			if (unreadableServerFile) {
 				toast({
 					duration: 10000,
@@ -544,19 +548,25 @@ export const Toolbar = () => {
 				setOriginalSprPath(null);
 			}
 
-			const otbResult = await compileFiles();
+			const serverResult = await compileFiles();
 			const handler = getFormat(data?.formatId ?? '');
 			if (data && handler?.reloadsAfterCompile) await reloadSavedProject(data, handler);
 
-			const otbNote = otbResult ? ` items.otb updated (${otbResult.synced} synced, ${otbResult.created} created).` : '';
-			const skippedNote = otbResult?.skipped
-				? ` ${otbResult.skipped} objects got no server item: all server ids are in use.`
+			const savedServerFiles = serverResult?.savedFiles ?? [];
+			const serverNote = savedServerFiles.includes('items.otb')
+				? ` items.otb updated (${serverResult!.synced} synced, ${serverResult!.created} created).`
+				: savedServerFiles.length > 0
+					? ` Server files updated: ${savedServerFiles.join(', ')}.`
+					: '';
+			const skippedNote = serverResult?.skipped
+				? ` ${serverResult.skipped} objects got no server item: all server ids are in use.`
 				: '';
 
 			toast({
 				title: 'Compile successful',
-				description: `Files have been compiled and a version was created.${otbNote}${skippedNote}`
+				description: `Files have been compiled and a version was created.${serverNote}${skippedNote}`
 			});
+			if (serverResult?.warning) showError('The server file was not updated', serverResult.warning);
 			return true;
 		} catch (err) {
 			const errorMessage = errorToString(err);
@@ -878,7 +888,7 @@ export const Toolbar = () => {
 											<>
 												{visible.map((entry) => (
 													<MenubarItem key={entry.datPath} title={entry.folderPath} onSelect={() => void handleOpenRecent(entry)}>
-														{entry.otbPath && <Server className="mr-2 h-3.5 w-3.5 text-primary" />}
+														{(entry.otbPath || entry.xmlPath) && <Server className="mr-2 h-3.5 w-3.5 text-primary" />}
 														{entry.label}
 													</MenubarItem>
 												))}

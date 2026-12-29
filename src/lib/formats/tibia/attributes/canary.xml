@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="utf-8"?>
+<attributes server="canary" displayName="Canary" supportsFromToId="true"
+    itemsXmlEncoding="iso-8859-1">
+    <category name="General">
+        <attribute key="article" type="string" placement="tag" />
+        <attribute key="name" type="string" placement="tag" />
+        <attribute key="plural" type="string" placement="tag" />
+        <attribute key="editorsuffix" type="string" placement="tag" />
+        <attribute key="description" type="string" />
+        <attribute key="primarytype" type="string" />
+        <attribute key="type" type="string" values="key,magicfield,container,depot,rewardchest,carpet,mailbox,trashholder,teleport,door,bed,rune,supply,creatureproduct,food,valuable,potion,soulcore,ladder,dummy" />
+        <attribute key="loottype" type="string" />
+        <attribute key="weight" type="number" />
+        <attribute key="showcount" type="boolean" />
+        <attribute key="script" type="string" />
+        <attribute key="runespellname" type="string" />
+        <attribute key="usedbyhouseguests" type="boolean" />
+    </category>
+    <category name="Combat">
+        <attribute key="attack" type="number" />
+        <attribute key="defense" type="number" />
+        <attribute key="extradef" type="number" />
+        <attribute key="armor" type="number" />
+        <attribute key="range" type="number" />
+        <attribute key="hitchance" type="number" />
+        <attribute key="maxhitchance" type="number" />
+        <attribute key="cleavepercent" type="number" />
+        <attribute key="perfectshotdamage" type="number" />
+        <attribute key="perfectshotrange" type="number" />
+        <attribute key="reflectdamage" type="number" />
+        <attribute key="reflectpercentall" type="number" />
+        <attribute key="mantra" type="number" />
+        <attribute key="proficiency" type="number" />
+        <attribute key="augments" type="string" />
+        <attribute key="elementalbond" type="string" />
+    </category>
+    <category name="Equipment">
+        <attribute key="slottype" type="string" values="head,body,legs,feet,backpack,two-handed,right-hand,left-hand,necklace,ring,ammo,hand" />
+        <attribute key="weapontype" type="string" values="fist,sword,club,axe,shield,spellbook,distance,wand,ammunition,missile" />
+        <attribute key="ammotype" type="string" />
+        <attribute key="shoottype" type="string" />
+        <attribute key="effect" type="string" />
+        <attribute key="imbuementslot" type="number" />
+    </category>
+    <category name="Container">
+        <attribute key="containersize" type="number" />
+        <attribute key="fluidsource" type="string" values="water,blood,beer,slime,lemonade,milk,mana,life,oil,urine,coconut,wine,mud,fruitjuice,rum,tea,mead,ink,candyfluid,chocolate" />
+        <attribute key="stacksize" type="number" />
+        <attribute key="wrapcontainer" type="boolean" />
+    </category>
+    <category name="Duration">
+        <attribute key="decayto" type="number" />
+        <attribute key="duration" type="number" />
+        <attribute key="stopduration" type="boolean" />
+        <attribute key="showduration" type="boolean" />
+        <attribute key="charges" type="number" />
+        <attribute key="showcharges" type="boolean" />
+    </category>
+    <category name="Transform">
+        <attribute key="rotateto" type="number" />
+        <attribute key="wrapableto" type="number" />
+        <attribute key="destroyto" type="number" />
+        <attribute key="transformequipto" type="number" />
+        <attribute key="transformdeequipto" type="number" />
+        <attribute key="transformonuse" type="number" />
+        <attribute key="maletransformto" type="number" />
+        <attribute key="femaletransformto" type="number" />
+    </category>
+    <category name="Text">
+        <attribute key="readable" type="boolean" />
+        <attribute key="writeable" type="boolean" />
+        <attribute key="maxtextlen" type="number" />
+        <attribute key="writeonceitemid" type="number" />
+        <attribute key="allowdistread" type="boolean" />
+    </category>
+    <category name="Properties">
+        <attribute key="movable" type="boolean" />
+        <attribute key="allowpickupable" type="boolean" />
+        <attribute key="blockprojectile" type="boolean" />
+        <attribute key="blocking" type="boolean" />
+        <attribute key="walkstack" type="boolean" />
+        <attribute key="replaceable" type="boolean" />
+        <attribute key="floorchange" type="string" values="down,north,south,southalt,west,east,eastalt" />
+        <attribute key="field" type="string" values="fire,poison,energy" />
+        <attribute key="leveldoor" type="number" />
+        <attribute key="partnerdirection" type="string" values="north,east,south,west" />
+        <attribute key="bedpart" type="string" values="pillow,blanket" />
+        <attribute key="bedpartof" type="string" />
+        <attribute key="invisible" type="boolean" />
+        <attribute key="manashield" type="boolean" />
+        <attribute key="showattributes" type="boolean" />
+    </category>
+    <category name="Skills">
+        <attribute key="speed" type="number" />
+        <attribute key="skillsword" type="number" />
+        <attribute key="skillaxe" type="number" />
+        <attribute key="skillclub" type="number" />
+        <attribute key="skilldist" type="number" />
+        <attribute key="skillfish" type="number" />
+        <attribute key="skillshield" type="number" />
+        <attribute key="skillfist" type="number" />
+        <attribute key="criticalhitchance" type="number" />
+        <attribute key="criticalhitdamage" type="number" />
+        <attribute key="lifeleechchance" type="number" />
+        <attribute key="lifeleechamount" type="number" />
+        <attribute key="manaleechchance" type="number" />
+        <attribute key="manaleechamount" type="number" />
+        <attribute key="maxhitpoints" type="number" />
+        <attribute key="maxhitpointspercent" type="number" />
+        <attribute key="maxmanapoints" type="number" />
+        <attribute key="maxmanapointspercent" type="number" />
+    </category>
+    <category name="Magic Level">
+        <attribute key="magiclevelpoints" type="number" />
+        <attribute key="magicpointspercent" type="number" />
+        <attribute key="deathmagiclevelpoints" type="number" />
+        <attribute key="energymagiclevelpoints" type="number" />
+        <attribute key="earthmagiclevelpoints" type="number" />
+        <attribute key="firemagiclevelpoints" type="number" />
+        <attribute key="icemagiclevelpoints" type="number" />
+        <attribute key="holymagiclevelpoints" type="number" />
+        <attribute key="healingmagiclevelpoints" type="number" />
+        <attribute key="physicalmagiclevelpoints" type="number" />
+        <attribute key="magicshieldcapacitypercent" type="number" />
+        <attribute key="magicshieldcapacityflat" type="number" />
+    </category>
+    <category name="Regeneration">
+        <attribute key="healthgain" type="number" />
+        <attribute key="healthticks" type="number" />
+        <attribute key="managain" type="number" />
+        <attribute key="manaticks" type="number" />
+    </category>
+    <category name="Absorb">
+        <attribute key="absorbpercentall" type="number" />
+        <attribute key="absorbpercentelements" type="number" />
+        <attribute key="absorbpercentmagic" type="number" />
+        <attribute key="absorbpercentenergy" type="number" />
+        <attribute key="absorbpercentfire" type="number" />
+        <attribute key="absorbpercentearth" type="number" />
+        <attribute key="absorbpercentice" type="number" />
+        <attribute key="absorbpercentholy" type="number" />
+        <attribute key="absorbpercentdeath" type="number" />
+        <attribute key="absorbpercentlifedrain" type="number" />
+        <attribute key="absorbpercentmanadrain" type="number" />
+        <attribute key="absorbpercentdrown" type="number" />
+        <attribute key="absorbpercentphysical" type="number" />
+        <attribute key="absorbpercenthealing" type="number" />
+    </category>
+    <category name="Field Absorb">
+        <attribute key="fieldabsorbpercentenergy" type="number" />
+        <attribute key="fieldabsorbpercentfire" type="number" />
+        <attribute key="fieldabsorbpercentpoison" type="number" />
+    </category>
+    <category name="Elements">
+        <attribute key="elementice" type="number" />
+        <attribute key="elementearth" type="number" />
+        <attribute key="elementfire" type="number" />
+        <attribute key="elementenergy" type="number" />
+        <attribute key="elementdeath" type="number" />
+        <attribute key="elementholy" type="number" />
+    </category>
+    <category name="Suppress">
+        <attribute key="suppressdrunk" type="boolean" />
+        <attribute key="suppressenergy" type="boolean" />
+        <attribute key="suppressfire" type="boolean" />
+        <attribute key="suppresspoison" type="boolean" />
+        <attribute key="suppressdrown" type="boolean" />
+        <attribute key="suppressphysical" type="boolean" />
+        <attribute key="suppressfreeze" type="boolean" />
+        <attribute key="suppressdazzle" type="boolean" />
+        <attribute key="suppresscurse" type="boolean" />
+    </category>
+</attributes>

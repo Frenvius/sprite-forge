@@ -30,7 +30,7 @@ export const AddAttributesPopover = ({ onAdd, profile, usedKeys }: AddAttributes
 		const q = search.trim().toLowerCase();
 		const byCategory = new Map<string, AttrDef[]>();
 		for (const d of profile.attributes) {
-			if (DEDICATED_KEYS.has(d.key) || usedKeys.has(d.key)) continue;
+			if (DEDICATED_KEYS.has(d.key) || usedKeys.has(d.key.toLowerCase())) continue;
 			if (q && !d.key.toLowerCase().includes(q)) continue;
 			const list = byCategory.get(d.category);
 			if (list) list.push(d);

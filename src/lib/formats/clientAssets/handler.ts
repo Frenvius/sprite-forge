@@ -55,7 +55,7 @@ const loadClientAssets = async ({ otbPath, xmlPath, filePath, onProgress }: Load
 	const response = await invoke<ArrayBuffer>('parse_appearances_bin', { catalogPath: filePath });
 	const appearances = decodeAppearances(new Uint8Array(response));
 
-	const serverItems = await openServerItems({ otbPath, xmlPath });
+	const serverItems = await openServerItems({ otbPath, xmlPath }, appearances.items.keys());
 
 	return {
 		formatConfig: CLIENT_ASSETS_CONFIG,
@@ -72,7 +72,6 @@ const loadClientAssets = async ({ otbPath, xmlPath, filePath, onProgress }: Load
 			items: appearances.items,
 			outfits: appearances.outfits,
 			effects: appearances.effects,
-			xmlPath: serverItems?.xmlPath,
 			missiles: appearances.missiles,
 			formatId: clientAssetsHandler.id,
 			spritesCount: assets.spriteCount,
@@ -80,6 +79,7 @@ const loadClientAssets = async ({ otbPath, xmlPath, filePath, onProgress }: Load
 			itemsCount: appearances.itemsCount,
 			outfitsCount: appearances.outfitsCount,
 			effectsCount: appearances.effectsCount,
+			xmlPath: serverItems?.xmlPath ?? xmlPath,
 			missilesCount: appearances.missilesCount
 		}
 	};

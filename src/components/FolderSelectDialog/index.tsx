@@ -11,7 +11,7 @@ import { useFolderSelectDialog, type FolderSelectDialogProps } from '~/usecase/h
 export type { LoadOptions } from '~/usecase/hooks/useFolderSelectDialog';
 
 export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
-	const { pickExt, title: fallbackTitle = 'Select Folder' } = props;
+	const { pickExts, title: fallbackTitle = 'Select Folder' } = props;
 	const c = useFolderSelectDialog(props);
 	const title = c.dialogTitle ?? fallbackTitle;
 	const [otbPickerOpen, setOtbPickerOpen] = React.useState(false);
@@ -19,11 +19,11 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 
 	if (!c.mounted) return null;
 
-	const opensClientAssets = !!c.activeHandler?.acceptsServerItems;
 	const serverItemsField = (
 		<ServerItemsField
 			serverOtb={c.serverOtb}
 			included={c.includeServer}
+			allowsXmlOnly={c.allowsXmlOnly}
 			onIncludedChange={c.setIncludeServer}
 			onBrowse={() => setOtbPickerOpen(true)}
 		/>
@@ -81,7 +81,7 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 						/>
 						<FileList
 							error={c.error}
-							pickExt={pickExt}
+							pickExts={pickExts}
 							loading={c.loading}
 							entries={c.entries}
 							currentPath={c.path}
@@ -91,7 +91,7 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 							onRowDoubleClick={c.onRowDoubleClick}
 							onToggleFavorite={(p) => c.toggleFavorite(p)}
 						/>
-						{c.assetMode && c.hasTibiaFiles && !opensClientAssets && (
+						{c.assetMode && c.hasTibiaFiles && !c.allowsXmlOnly && (
 							<TibiaAssetPanel
 								info={c.assetInfo}
 								extended={c.extended}
@@ -107,7 +107,7 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 								{serverItemsField}
 							</TibiaAssetPanel>
 						)}
-						{c.assetMode && opensClientAssets && (
+						{c.assetMode && c.allowsXmlOnly && (
 							<div className="fb-asset-panel">
 								<div className="fb-asset-scroll">{serverItemsField}</div>
 							</div>
@@ -158,7 +158,9 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 									onKeyDown={(e) => {
 										if (e.key === 'Enter') void c.confirmCurrent();
 									}}
-									placeholder={c.pickFileMode ? `Select a .${pickExt} file` : c.currentPathString || 'No folder selected'}
+									placeholder={
+										c.pickFileMode ? `Select a .${pickExts?.join(' or .')} file` : c.currentPathString || 'No folder selected'
+									}
 								/>
 								<button type="button" aria-label="History" className="fb-input-chevron">
 									<ChevronDown size={12} />
@@ -218,20 +220,20 @@ export const FolderSelectDialog = (props: FolderSelectDialogProps) => {
 			{c.assetMode && otbPickerOpen && (
 				<FolderSelectDialog
 					open
-					pickExt="otb"
 					onOpenChange={setOtbPickerOpen}
-					title="Select items.otb (server item database)"
+					pickExts={c.allowsXmlOnly ? ['otb', 'xml'] : ['otb']}
 					onPickFile={(p) => {
-						void c.applyPickedOtb(p);
+						void c.applyPickedServerFile(p);
 						setOtbPickerOpen(false);
 					}}
+					title={c.allowsXmlOnly ? 'Select items.otb or items.xml' : 'Select items.otb (server item database)'}
 				/>
 			)}
 
 			{c.assetMode && companionPickerOpen && c.activeCompanion && (
 				<FolderSelectDialog
 					open
-					pickExt={c.activeCompanion.ext}
+					pickExts={[c.activeCompanion.ext]}
 					onOpenChange={setCompanionPickerOpen}
 					title={`Select ${c.activeCompanion.label}`}
 					onPickFile={(p) => {

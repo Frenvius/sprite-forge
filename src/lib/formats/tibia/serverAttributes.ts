@@ -5,6 +5,7 @@ import tfs11 from './attributes/tfs1.1.xml?raw';
 import tfs12 from './attributes/tfs1.2.xml?raw';
 import tfs14 from './attributes/tfs1.4.xml?raw';
 import tfs16 from './attributes/tfs1.6.xml?raw';
+import canary from './attributes/canary.xml?raw';
 import tfs036 from './attributes/tfs0.3.6.xml?raw';
 
 export type AttrType = 'string' | 'number' | 'boolean';
@@ -54,7 +55,8 @@ const RAW: Array<{ id: string; xml: string }> = [
 	{ xml: tfs11, id: 'tfs1.1' },
 	{ xml: tfs12, id: 'tfs1.2' },
 	{ xml: tfs14, id: 'tfs1.4' },
-	{ xml: tfs16, id: 'tfs1.6' }
+	{ xml: tfs16, id: 'tfs1.6' },
+	{ xml: canary, id: 'canary' }
 ];
 
 export const DEFAULT_PROFILE_ID = 'tfs1.6';
@@ -156,6 +158,9 @@ export function getServerProfile(id: string): ServerProfile {
 	const profiles = getServerProfiles();
 	return profiles.find((p) => p.id === id) ?? profiles.find((p) => p.id === DEFAULT_PROFILE_ID) ?? profiles[0];
 }
+
+export const findAttribute = ({ byKey, attributes }: ServerProfile, key: string): AttrDef | undefined =>
+	byKey.get(key) ?? attributes.find((def) => def.key.toLowerCase() === key.toLowerCase());
 
 export function defaultValueFor(def: AttrDef): string {
 	if (def.values && def.values.length > 0) return def.values[0].value;

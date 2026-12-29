@@ -57,10 +57,19 @@ export interface CompileRequest {
 	originalItems: ModifiedItemMap;
 	modifiedSprites: Map<number, Sprite>;
 	confirmXmlRewrite?: () => Promise<boolean>;
+	confirmServerAppearances?: () => Promise<boolean>;
 	onProgress: (stage: string, current: number, total: number) => void;
 }
 
-export type CompileResult = null | { synced: number; created: number; skipped: number };
+export interface ServerSaveResult {
+	synced: number;
+	created: number;
+	skipped: number;
+	warning?: string;
+	savedFiles: string[];
+}
+
+export type CompileResult = null | ServerSaveResult;
 
 export interface FormatTool {
 	id: string;

@@ -6,7 +6,7 @@ import { Input } from '~/components/ui/input';
 import { Label } from '~/components/ui/label';
 import { Switch } from '~/components/ui/switch';
 import { Textarea } from '~/components/ui/textarea';
-import { defaultValueFor } from '~/lib/formats/tibia';
+import { findAttribute, defaultValueFor } from '~/lib/formats/tibia';
 import { AttrRow } from '~/components/PropertiesPanel/ServerSection/AttrRow';
 import { type ServerItemEditorProps } from '~/components/PropertiesPanel/ServerSection/types';
 import { AddAttributesPopover } from '~/components/PropertiesPanel/ServerSection/AddAttributesPopover';
@@ -32,12 +32,12 @@ export const ServerItemEditor = ({ item, onLink, profile, autoSync, onChange }: 
 	};
 
 	const commitClientId = () => {
-		if (clientIdInput !== null && clientIdInput !== String(item.clientId)) onLink(item.serverId, num(clientIdInput));
+		if (clientIdInput !== null && clientIdInput !== String(item.clientId)) onLink?.(item.serverId, num(clientIdInput));
 		setClientIdInput(null);
 	};
 
 	const attrs = item.xmlAttributes ?? [];
-	const usedKeys = new Set(attrs.map((a) => a.key));
+	const usedKeys = new Set(attrs.map((a) => a.key.toLowerCase()));
 
 	const descIndex = attrs.findIndex((a) => a.key === 'description');
 	const description = descIndex >= 0 ? attrs[descIndex].value : '';
@@ -63,7 +63,7 @@ export const ServerItemEditor = ({ item, onLink, profile, autoSync, onChange }: 
 	};
 	const addAttrs = (keys: string[]) => {
 		const entries = keys.map((key) => {
-			const def = profile.byKey.get(key);
+			const def = findAttribute(profile, key);
 			const entry: XmlAttr = { key, value: def ? defaultValueFor(def) : '' };
 			if (def?.tag) entry.tag = true;
 			return entry;
@@ -80,17 +80,19 @@ export const ServerItemEditor = ({ item, onLink, profile, autoSync, onChange }: 
 						{item.serverId}
 					</div>
 				</div>
-				<div className="space-y-1 flex-shrink-0">
-					<Label className={labelCls}>Client</Label>
-					<Input
-						type="number"
-						onBlur={commitClientId}
-						className="h-7 text-xs w-20"
-						value={clientIdInput ?? item.clientId}
-						onChange={(e) => setClientIdInput(e.target.value)}
-						onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-					/>
-				</div>
+				{onLink && (
+					<div className="space-y-1 flex-shrink-0">
+						<Label className={labelCls}>Client</Label>
+						<Input
+							type="number"
+							onBlur={commitClientId}
+							className="h-7 text-xs w-20"
+							value={clientIdInput ?? item.clientId}
+							onChange={(e) => setClientIdInput(e.target.value)}
+							onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+						/>
+					</div>
+				)}
 				<div className="space-y-1 flex-shrink-0">
 					<Label className={labelCls}>Article</Label>
 					<Select
@@ -153,9 +155,9 @@ export const ServerItemEditor = ({ item, onLink, profile, autoSync, onChange }: 
 							<AttrRow
 								attr={a}
 								key={`${a.key}-${i}`}
-								def={profile.byKey.get(a.key)}
 								onRemove={() => removeAttr(i)}
 								onChange={(v) => updateAttr(i, v)}
+								def={findAttribute(profile, a.key)}
 							/>
 						)
 					)}

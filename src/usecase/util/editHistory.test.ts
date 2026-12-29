@@ -4,6 +4,7 @@ import { test, expect, describe } from 'bun:test';
 
 import { createThingType, createServerItem, TIBIA_FORMAT_CONFIG } from '~/lib/formats/tibia';
 import { applyEdit, isSameEdit, captureEdit, EditHistory, completeEdit } from './editHistory';
+import { linkNewServerItem, removeServerItemsForClients } from '~/lib/formats/tibia/serverItemUtils';
 
 const sprite = (id: number, byte = 1): Sprite => ({
 	id,
@@ -23,6 +24,7 @@ const project = (): AssetData =>
 		sprites: new Map([1, 2].map((id) => [id, sprite(id)])),
 		items: new Map([100, 101, 102].map((id) => [id, createThingType(id, 'item', TIBIA_FORMAT_CONFIG)])),
 		serverItems: {
+			otbPath: 'items.otb',
 			byClientId: new Map([
 				[100, [1]],
 				[101, [2]]
@@ -79,6 +81,34 @@ describe('edit snapshots', () => {
 		applyEdit(data, before, TIBIA_FORMAT_CONFIG);
 		expect(data.items.get(102)!.stackable).toBe(false);
 		expect(data.serverItems!.byClientId.get(102)).toEqual([3]);
+	});
+
+	test('undo covers server items that share the client ids', () => {
+		const data = project();
+		data.items.delete(101);
+		data.serverItems = {
+			byClientId: new Map([[102, [102]]]),
+			items: new Map([[102, createServerItem(102, 102)]])
+		} as unknown as AssetData['serverItems'];
+
+		const before = captureEdit(data, {});
+		const thing = createThingType(101, 'item', TIBIA_FORMAT_CONFIG);
+		data.items.set(101, thing);
+		linkNewServerItem(data.serverItems!, thing, 1310);
+		const after = completeEdit(data, before, { things: [item(101)] });
+		expect(data.serverItems!.byClientId.get(101)).toEqual([101]);
+
+		applyEdit(data, before, TIBIA_FORMAT_CONFIG);
+		expect([data.serverItems!.items.has(101), data.serverItems!.byClientId.has(101)]).toEqual([false, false]);
+		applyEdit(data, after, TIBIA_FORMAT_CONFIG);
+		expect(data.serverItems!.items.get(101)!.clientId).toBe(101);
+
+		const beforeRemoval = captureEdit(data, { things: [item(102)] });
+		removeServerItemsForClients(data.serverItems!, [102]);
+		completeEdit(data, beforeRemoval);
+		expect(data.serverItems!.items.has(102)).toBe(false);
+		applyEdit(data, beforeRemoval, TIBIA_FORMAT_CONFIG);
+		expect(data.serverItems!.byClientId.get(102)).toEqual([102]);
 	});
 
 	test('undoing an import removes its objects, sprites and server items', () => {

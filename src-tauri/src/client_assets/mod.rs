@@ -4,6 +4,7 @@ pub mod classic_export;
 pub mod details;
 mod protobuf;
 pub mod save;
+pub mod server_copy;
 pub mod sheets;
 pub mod sprite_allocator;
 pub mod tiles;

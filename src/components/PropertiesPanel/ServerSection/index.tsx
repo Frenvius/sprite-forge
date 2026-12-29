@@ -7,7 +7,7 @@ import { type ServerSectionProps } from './types';
 import { useToast } from '~/usecase/hooks/useToast';
 import { ServerItemEditor } from './ServerItemEditor';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
-import { getServerProfile, getServerProfiles } from '~/lib/formats/tibia';
+import { usesClientIds, getServerProfile, getServerProfiles } from '~/lib/formats/tibia';
 import { Select, SelectItem, SelectValue, SelectTrigger, SelectContent } from '~/components/ui/select';
 
 export const ServerSection = ({ clientId }: ServerSectionProps) => {
@@ -40,6 +40,7 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 	void updateCounter;
 	const serverItems = getServerItemsForClient(clientId);
 	const profile = getServerProfile(data.serverItems.profileId);
+	const isXmlOnly = usesClientIds(data.serverItems);
 
 	return (
 		<div className="mt-4">
@@ -71,10 +72,12 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 							))}
 						</SelectContent>
 					</Select>
-					<label className="flex items-center gap-2 text-[11px] text-muted-foreground">
-						<span>Auto-sync</span>
-						<Switch className="scale-75" checked={autoSyncServer} onCheckedChange={setAutoSyncServer} />
-					</label>
+					{!isXmlOnly && (
+						<label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+							<span>Auto-sync</span>
+							<Switch className="scale-75" checked={autoSyncServer} onCheckedChange={setAutoSyncServer} />
+						</label>
+					)}
 				</div>
 			</div>
 
@@ -83,7 +86,10 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 					{serverItems.length === 0 ? (
 						<div className="text-xs text-muted-foreground rounded-md border border-dashed border-border/60 p-3">
 							No server item linked to client id {clientId}. Use <span className="font-medium text-foreground">Create</span> to
-							add one now (server id auto-assigned, flags synced from this item), or it will be created automatically on Compile.
+							add one now
+							{isXmlOnly
+								? '.'
+								: ' (server id auto-assigned, flags synced from this item), or it will be created automatically on Compile.'}
 						</div>
 					) : (
 						serverItems.map((item) => (
@@ -91,9 +97,9 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 								item={item}
 								profile={profile}
 								key={item.serverId}
-								onLink={linkToClient}
-								autoSync={autoSyncServer}
 								onChange={updateServerItem}
+								autoSync={isXmlOnly || autoSyncServer}
+								onLink={isXmlOnly ? undefined : linkToClient}
 							/>
 						))
 					)}

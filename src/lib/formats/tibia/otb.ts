@@ -1,5 +1,5 @@
 import type { ThingType, AssetData } from './types';
-import type { CompileResult, CompileRequest } from '../registry';
+import type { CompileResult, CompileRequest, ServerSaveResult } from '../registry';
 
 import { invoke } from '@tauri-apps/api/core';
 
@@ -98,7 +98,7 @@ export interface OtbMeta {
 export interface ServerItemData {
 	meta: OtbMeta;
 	xmlRaw?: string;
-	otbPath: string;
+	otbPath?: string;
 	xmlPath?: string;
 	profileId: string;
 	xmlExisted: boolean;
@@ -109,8 +109,14 @@ export interface ServerItemData {
 	xmlOriginal?: Map<number, ItemsXmlEntry>;
 }
 
-const PROFILE_IDS = ['tfs0.3.6', 'tfs0.4', 'tfs0.5', 'tfs1.0', 'tfs1.1', 'tfs1.2', 'tfs1.4', 'tfs1.6'];
+const XML_ONLY_PROFILE_ID = 'canary';
+const PROFILE_IDS = [XML_ONLY_PROFILE_ID, 'tfs0.3.6', 'tfs0.4', 'tfs0.5', 'tfs1.0', 'tfs1.1', 'tfs1.2', 'tfs1.4', 'tfs1.6'];
 const PROFILE_MARKER = /<!--\s*sprite-forge:\s*profile=([\w.]+)\s*-->/;
+
+export const usesClientIds = ({ otbPath }: ServerItemData): boolean => !otbPath;
+
+const detectedProfileId = ({ meta, otbPath }: Pick<ServerItemData, 'meta' | 'otbPath'>): string =>
+	otbPath ? deduceProfileId(meta.minorVersion) : XML_ONLY_PROFILE_ID;
 
 function profileCacheKey(otbPath: string): string {
 	return `sprite-forge-otb-profile:${otbPath}`;
@@ -215,7 +221,7 @@ export function parseItemsXml(text: string): Map<number, ItemsXmlEntry> {
 	return result;
 }
 
-const applyXmlEntry = (item: ServerItem, entry: undefined | ItemsXmlEntry): void => {
+export const applyXmlEntry = (item: ServerItem, entry: undefined | ItemsXmlEntry): void => {
 	item.nameXml = entry?.nameXml;
 	item.article = entry?.article;
 	item.plural = entry?.plural;
@@ -293,14 +299,36 @@ export async function loadServerItems(otbPath: string, requestedXmlPath?: string
 	};
 }
 
-export const openServerItems = async (paths?: { otbPath?: string; xmlPath?: string }): Promise<undefined | ServerItemData> => {
-	if (!paths?.otbPath) return undefined;
+const loadXmlServerItems = async (xmlPath: string, clientIds: Iterable<number>): Promise<ServerItemData> => {
+	const { raw, entries } = await readItemsXml(xmlPath);
+	const items = new Map(Array.from(clientIds, (id) => [id, createServerItem(id, id)]));
+	for (const [id, item] of items) applyXmlEntry(item, entries.get(id));
+	const marker = raw.match(PROFILE_MARKER)?.[1];
+
+	return {
+		items,
+		xmlPath,
+		xmlRaw: raw,
+		xmlExisted: true,
+		xmlOriginal: entries,
+		byClientId: linkByClientId(items.values()),
+		xmlOrphans: entriesWithoutItem(entries, items),
+		meta: { buildNumber: 0, majorVersion: 0, minorVersion: 0, header: new Uint8Array(0) },
+		profileId: loadCachedProfile(xmlPath) ?? (marker && PROFILE_IDS.includes(marker) ? marker : XML_ONLY_PROFILE_ID)
+	};
+};
+
+export const openServerItems = async (
+	paths?: { otbPath?: string; xmlPath?: string },
+	clientIds?: Iterable<number>
+): Promise<undefined | ServerItemData> => {
 	try {
-		return await loadServerItems(paths.otbPath, paths.xmlPath);
+		if (paths?.otbPath) return await loadServerItems(paths.otbPath, paths.xmlPath);
+		if (paths?.xmlPath && clientIds) return await loadXmlServerItems(paths.xmlPath, clientIds);
 	} catch (err) {
-		log.error('Failed to load items.otb', err);
-		return undefined;
+		log.error('Failed to load the server items', err);
 	}
+	return undefined;
 };
 
 export function createServerItem(serverId: number, clientId: number): ServerItem {
@@ -448,7 +476,7 @@ export const reconcileServerItems = (
 	data: AssetData,
 	serverItems: ServerItemData,
 	editedClientIds: Set<number>
-): NonNullable<CompileResult> => {
+): Pick<ServerSaveResult, 'synced' | 'created' | 'skipped'> => {
 	const nextServerId = serverIdAllocator(serverItems);
 	const result = { synced: 0, created: 0, skipped: 0 };
 
@@ -767,25 +795,26 @@ const mergeXmlFromDisk = async (sd: ServerItemData, path: string): Promise<void>
 
 const itemsXmlContent = (sd: ServerItemData): null | string => {
 	if (sd.xmlRaw === undefined || !sd.xmlOriginal) return null;
-	const marksProfile = PROFILE_MARKER.test(sd.xmlRaw) || sd.profileId !== deduceProfileId(sd.meta.minorVersion);
+	const marksProfile = PROFILE_MARKER.test(sd.xmlRaw) || sd.profileId !== detectedProfileId(sd);
 	return patchItemsXml(sd.xmlRaw, sd.xmlOriginal, sd.items, sd.xmlOrphans, marksProfile ? sd.profileId : undefined);
 };
 
-const writeItemsXml = async (sd: ServerItemData, path: string, confirmXmlRewrite?: () => Promise<boolean>): Promise<void> => {
+const writeItemsXml = async (sd: ServerItemData, path: string, confirmXmlRewrite?: () => Promise<boolean>): Promise<boolean> => {
 	let content = itemsXmlContent(sd);
 	if (content === null) {
-		if (sd.xmlExisted && !(await confirmXmlRewrite?.())) return;
+		if (sd.xmlExisted && !(await confirmXmlRewrite?.())) return false;
 		const orphans = Array.from(sd.xmlOrphans ?? [], ([id, entry]) => orphanToServerItem(id, entry));
 		const declaration = sd.xmlRaw?.match(XML_DECLARATION)?.[0];
 		content = serializeItemsXml([...sd.items.values(), ...orphans], sd.profileId, declaration);
 	}
-	if (content === sd.xmlRaw) return;
+	if (content === sd.xmlRaw) return false;
 
 	await invoke('backup_file', { path });
 	await invoke('write_text_keeping_encoding', { path, content });
 	sd.xmlRaw = content;
 	sd.xmlExisted = true;
 	sd.xmlOriginal = parseItemsXml(content);
+	return true;
 };
 
 type ServerSaveRequest = Pick<
@@ -796,18 +825,23 @@ type ServerSaveRequest = Pick<
 export const saveServerItems = async (request: ServerSaveRequest, clientChanged: boolean): Promise<CompileResult> => {
 	const { data, onProgress, modifiedItems, autoSyncServer, modifiedServerIds, confirmXmlRewrite } = request;
 	const sd = data.serverItems;
-	if (!sd || !data.otbPath || (!clientChanged && modifiedServerIds.size === 0)) return null;
+	if (!sd || (!clientChanged && modifiedServerIds.size === 0)) return null;
 
-	onProgress('Writing server items (OTB/XML)...', 1, 1);
+	onProgress('Writing server items...', 1, 1);
+	const result: ServerSaveResult = { synced: 0, created: 0, skipped: 0, savedFiles: [] };
 	const xmlPath = sd.xmlUnreadable ? undefined : sd.xmlPath;
 	if (xmlPath && (await fileExists(xmlPath))) await mergeXmlFromDisk(sd, xmlPath);
 
-	const edited = Array.from(modifiedItems.values()).filter(({ category }) => category === 'item');
-	const result = reconcileServerItems(data, sd, new Set(autoSyncServer ? edited.map(({ id }) => id) : []));
+	if (sd.otbPath) {
+		const edited = Array.from(modifiedItems.values()).filter(({ category }) => category === 'item');
+		Object.assign(result, reconcileServerItems(data, sd, new Set(autoSyncServer ? edited.map(({ id }) => id) : [])));
+		await invoke('backup_file', { path: sd.otbPath });
+		await writeOtb(sd.otbPath, sd.meta, [...sd.items.values()]);
+		result.savedFiles.push('items.otb');
+	}
 
-	await invoke('backup_file', { path: sd.otbPath });
-	await writeOtb(sd.otbPath, sd.meta, [...sd.items.values()]);
-	if (xmlPath && (sd.xmlExisted || [...sd.items.values()].some(hasXmlData))) await writeItemsXml(sd, xmlPath, confirmXmlRewrite);
+	const writesXml = sd.xmlExisted || [...sd.items.values()].some(hasXmlData);
+	if (xmlPath && writesXml && (await writeItemsXml(sd, xmlPath, confirmXmlRewrite))) result.savedFiles.push('items.xml');
 
 	return result;
 };

@@ -16,12 +16,18 @@ export const AttrRow = ({ def, attr, onChange, onRemove }: AttrRowProps) => {
 	if (nested) {
 		control = <Input disabled value="(nested)" className="h-7 text-xs flex-1" />;
 	} else if (def?.values && def.values.length > 0) {
+		const isListed = def.values.some(({ value }) => value === attr.value);
 		control = (
 			<Select value={attr.value} onValueChange={onChange}>
 				<SelectTrigger className="h-7 text-xs flex-1">
 					<SelectValue />
 				</SelectTrigger>
 				<SelectContent>
+					{!isListed && attr.value && (
+						<SelectItem value={attr.value} className="text-xs">
+							{attr.value}
+						</SelectItem>
+					)}
 					{def.values.map((v) => (
 						<SelectItem key={v.value} value={v.value} className="text-xs">
 							{v.label}

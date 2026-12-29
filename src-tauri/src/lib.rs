@@ -2820,6 +2820,8 @@ pub fn run() {
             client_assets::parse_appearances_bin,
             client_assets::classic_export::export_classic_spr,
             client_assets::save::write_client_assets,
+            client_assets::server_copy::server_appearances_match,
+            client_assets::server_copy::copy_server_appearances,
             search_things_bin,
             find_similar_bin,
             clear_dat_data,

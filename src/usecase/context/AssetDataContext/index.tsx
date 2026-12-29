@@ -408,7 +408,8 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 			const sd = data?.serverItems;
 			if (!sd) return;
 			sd.profileId = profileId;
-			saveCachedProfile(sd.otbPath, profileId);
+			const profileKey = sd.otbPath ?? sd.xmlPath;
+			if (profileKey) saveCachedProfile(profileKey, profileId);
 			setUpdateCounter((c) => c + 1);
 		},
 		[data]
@@ -707,7 +708,16 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 						title: 'Rewrite items.xml?',
 						cancelLabel: 'Keep file untouched',
 						description:
-							'items.xml could not be updated in place. Saving it requires rewriting the whole file, which may change its formatting and drop comments. The OTB file is saved either way.'
+							'items.xml could not be updated in place. Saving it requires rewriting the whole file, which may change its formatting and drop comments. Your other files are saved either way.'
+					})) === true,
+				confirmServerAppearances: async () =>
+					(await confirm({
+						variant: 'warning',
+						confirmLabel: 'Replace',
+						cancelLabel: 'Keep the server file',
+						title: "Replace the server's appearances.dat?",
+						description:
+							'The appearances.dat next to items.xml is not the one this client had. Replace it with the version being saved only if the server uses this same client.'
 					})) === true
 			});
 			compileSucceeded = true;

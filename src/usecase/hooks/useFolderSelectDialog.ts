@@ -15,6 +15,7 @@ import {
 import {
 	pathString,
 	pathsEqual,
+	hasExtension,
 	pathSegments,
 	getFolderName,
 	type DirEntry,
@@ -97,7 +98,7 @@ const resolveAssets = (entries: DirEntry[], assetBase: null | string): ResolvedA
 };
 
 interface OtbLink {
-	otbPath: string;
+	otbPath?: string;
 	xmlPath?: string;
 	xmlFound: boolean;
 }
@@ -161,7 +162,7 @@ export interface AssetInfo {
 export interface FolderSelectDialogProps {
 	open: boolean;
 	title?: string;
-	pickExt?: string;
+	pickExts?: string[];
 	onPickFile?: (path: string) => void;
 	onOpenChange: (open: boolean) => void;
 	onLoad?: (options: LoadOptions) => void;
@@ -174,7 +175,7 @@ const EXIT_MS = 160;
 export const useFolderSelectDialog = ({
 	open,
 	onLoad,
-	pickExt,
+	pickExts,
 	onSelect,
 	onPickFile,
 	onOpenChange,
@@ -204,12 +205,7 @@ export const useFolderSelectDialog = ({
 	const [pickedFile, setPickedFile] = React.useState<null | string>(null);
 	const [clickedSingle, setClickedSingle] = React.useState<null | PickedSingle>(null);
 	const [companionPath, setCompanionPath] = React.useState<null | string>(null);
-	const [customOtb, setCustomOtb] = React.useState<null | {
-		label: string;
-		otbPath: string;
-		xmlPath?: string;
-		xmlFound: boolean;
-	}>(null);
+	const [customOtb, setCustomOtb] = React.useState<null | ({ label: string } & OtbLink)>(null);
 	const [assetLoading, setAssetLoading] = React.useState(false);
 	const [assetInfo, setAssetInfo] = React.useState<AssetInfo>({
 		otfi: null,
@@ -249,10 +245,16 @@ export const useFolderSelectDialog = ({
 	}, [entries, resolved.datName, resolved.sprName, resolved.base]);
 
 	const pathSep = currentPathString.includes('\\') ? '\\' : '/';
+	const allowsXmlOnly = !!activeHandler?.acceptsServerItems;
+	const hasServerFiles = serverFiles.otb || (allowsXmlOnly && serverFiles.xml);
 	const serverOtb = customOtb
-		? { custom: true, label: customOtb.label, xmlFound: customOtb.xmlFound }
-		: serverFiles.otb
-			? { custom: false, xmlFound: serverFiles.xml, label: `${currentPathString}${pathSep}items.otb` }
+		? { label: customOtb.label, xmlFound: customOtb.xmlFound, otbFound: !!customOtb.otbPath }
+		: hasServerFiles
+			? {
+					xmlFound: serverFiles.xml,
+					otbFound: serverFiles.otb,
+					label: `${currentPathString}${pathSep}${serverFiles.otb ? 'items.otb' : 'items.xml'}`
+				}
 			: null;
 
 	React.useEffect(() => {
@@ -453,17 +455,19 @@ export const useFolderSelectDialog = ({
 			const projectPath = await join(currentPathString, projectFile);
 			const saved = loadOtbLink(projectPath);
 			if (!saved) return;
+			const linkedPath = saved.otbPath ?? saved.xmlPath;
+			if (!linkedPath) return;
 			let exists = false;
 			try {
-				const dir = await dirname(saved.otbPath);
-				const res = await invoke<boolean[]>('check_files_exist', { path: dir, filenames: [baseName(saved.otbPath)] });
+				const dir = await dirname(linkedPath);
+				const res = await invoke<boolean[]>('check_files_exist', { path: dir, filenames: [baseName(linkedPath)] });
 				exists = res[0] ?? false;
 			} catch {
 				exists = false;
 			}
 			if (cancelled) return;
 			if (exists) {
-				setCustomOtb({ label: saved.otbPath, otbPath: saved.otbPath, xmlPath: saved.xmlPath, xmlFound: saved.xmlFound });
+				setCustomOtb({ ...saved, label: linkedPath });
 			} else {
 				removeOtbLink(projectPath);
 			}
@@ -473,21 +477,18 @@ export const useFolderSelectDialog = ({
 		};
 	}, [assetMode, currentPathString, projectFile]);
 
-	const applyPickedOtb = async (otbPath: string) => {
-		const dir = await dirname(otbPath);
-		let xmlFound = false;
-		try {
-			const res = await invoke<boolean[]>('check_files_exist', { path: dir, filenames: ['items.xml'] });
-			xmlFound = res[0] ?? false;
-		} catch {
-			xmlFound = false;
-		}
-		const xmlPath = xmlFound ? await join(dir, 'items.xml') : undefined;
-		setCustomOtb({ otbPath, xmlPath, xmlFound, label: otbPath });
+	const applyPickedServerFile = async (pickedPath: string) => {
+		const pickedXml = pickedPath.toLowerCase().endsWith('.xml');
+		const dir = await dirname(pickedPath);
+		const sibling = pickedXml ? 'items.otb' : 'items.xml';
+		const [siblingFound] = await invoke<boolean[]>('check_files_exist', { path: dir, filenames: [sibling] }).catch(() => [false]);
+		const siblingPath = siblingFound ? await join(dir, sibling) : undefined;
+		const link: OtbLink = pickedXml
+			? { xmlFound: true, xmlPath: pickedPath, otbPath: siblingPath }
+			: { otbPath: pickedPath, xmlPath: siblingPath, xmlFound: !!siblingFound };
+		setCustomOtb({ ...link, label: pickedPath });
 		setIncludeServer(true);
-		if (projectFile) {
-			saveOtbLink(await join(currentPathString, projectFile), { otbPath, xmlPath, xmlFound });
-		}
+		if (projectFile) saveOtbLink(await join(currentPathString, projectFile), link);
 	};
 
 	const navigateTo = (next: string[]) => {
@@ -548,7 +549,7 @@ export const useFolderSelectDialog = ({
 		};
 	}, [companionExt, entries, currentPathString, pickedSingle]);
 
-	const matchesPick = (name: string): boolean => !!pickExt && name.toLowerCase().endsWith('.' + pickExt.toLowerCase());
+	const matchesPick = (name: string): boolean => !!pickExts && hasExtension(name, pickExts);
 
 	const onRowClick = (entry: DirEntry) => {
 		setSelected(entry.path);
@@ -584,9 +585,9 @@ export const useFolderSelectDialog = ({
 	const linkedServerFiles = async (folder: string): Promise<{ otbPath?: string; xmlPath?: string }> => {
 		if (!includeServer || !projectFile) return {};
 		if (customOtb) return { otbPath: customOtb.otbPath, xmlPath: customOtb.xmlPath };
-		if (!serverFiles.otb) return {};
+		if (!hasServerFiles) return {};
 		return {
-			otbPath: await join(folder, 'items.otb'),
+			otbPath: serverFiles.otb ? await join(folder, 'items.otb') : undefined,
 			xmlPath: serverFiles.xml ? await join(folder, 'items.xml') : undefined
 		};
 	};
@@ -726,7 +727,7 @@ export const useFolderSelectDialog = ({
 		includeServer,
 		hasTibiaFiles,
 		activeHandler,
-		applyPickedOtb,
+		allowsXmlOnly,
 		closing: !open,
 		toggleFavorite,
 		setFrameGroups,
@@ -742,6 +743,7 @@ export const useFolderSelectDialog = ({
 		isCurrentFavorited,
 		improvedAnimations,
 		setComputerExpanded,
+		applyPickedServerFile,
 		setImprovedAnimations,
 		historyLength: history.length,
 		onRefresh: () => setRefreshTick((t) => t + 1)

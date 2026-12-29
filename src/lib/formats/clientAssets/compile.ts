@@ -3,6 +3,7 @@ import type { CompileResult, CompileRequest } from '../registry';
 import { invoke } from '@tauri-apps/api/core';
 
 import { writeClientAssets } from './writer';
+import { planServerCopy } from './serverCopy';
 import { saveServerItems } from '../tibia/otb';
 import { recordVersion, captureBeforeSprites, collectModifiedSprites } from '../tibia/compiler';
 
@@ -16,6 +17,7 @@ export const compileClientAssets = async (request: CompileRequest): Promise<Comp
 	if (!data.datPath || !data.sprPath) throw new Error('No client assets are open');
 
 	const clientChanged = modifiedItems.size > 0 || editedSprites.size > 0 || !!forceDatWrite;
+	const copyToServer = clientChanged ? await planServerCopy(request) : null;
 	const serverResult = await saveServerItems(request, clientChanged);
 	if (!clientChanged) return serverResult;
 
@@ -39,5 +41,5 @@ export const compileClientAssets = async (request: CompileRequest): Promise<Comp
 		datPath: data.datPath,
 		modifiedSprites: savedSprites
 	});
-	return serverResult;
+	return serverResult && copyToServer ? copyToServer(serverResult) : serverResult;
 };

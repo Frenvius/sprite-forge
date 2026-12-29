@@ -8,7 +8,12 @@ import { decodeOtb, encodeOtb } from './otbCodec';
 import { createThingType, TIBIA_FORMAT_CONFIG } from './types';
 import { profileFitsOtb, deduceProfileId, otbClientVersion } from './otbVersion';
 import { createServerItem, serverIdAllocator, reconcileServerItems } from './otb';
-import { relinkServerItem, linkNewServerItem, removeServerItemsForClients } from './serverItemUtils';
+import {
+	relinkServerItem,
+	linkNewServerItem,
+	removeServerItemsForClients,
+	duplicateServerItemsForClient
+} from './serverItemUtils';
 
 const PATH = 'items.otb';
 const HEADER = Uint8Array.from([0, 0, 0, 0, 0, 1, 2, 3]);
@@ -16,7 +21,7 @@ const HEADER = Uint8Array.from([0, 0, 0, 0, 0, 1, 2, 3]);
 const serverItemsOf = (...items: ServerItem[]): ServerItemData => {
 	const byClientId = new Map<number, number[]>();
 	for (const { serverId, clientId } of items) byClientId.set(clientId, [...(byClientId.get(clientId) ?? []), serverId]);
-	return { byClientId, items: new Map(items.map((item) => [item.serverId, item])) } as ServerItemData;
+	return { byClientId, otbPath: PATH, items: new Map(items.map((item) => [item.serverId, item])) } as ServerItemData;
 };
 
 const thingOf = (id: number, changes: Partial<ThingType> = {}): ThingType => ({
@@ -111,4 +116,19 @@ test('saving syncs only the edited items and creates the missing ones', () => {
 	expect(serverItems.items.get(100)!.stackable).toBe(true);
 	expect(serverItems.items.get(101)!.stackable).toBe(false);
 	expect(serverItems.byClientId.get(502)).toEqual([102]);
+});
+
+test('without an otb the server id is the client id and known xml entries are picked up', () => {
+	const serverItems = serverItemsOf({ ...createServerItem(500, 500), nameXml: 'sword' });
+	delete serverItems.otbPath;
+	serverItems.xmlOrphans = new Map([[700, { nameXml: 'waiting', attributes: [{ value: '10', key: 'weight' }] }]]);
+
+	linkNewServerItem(serverItems, thingOf(700), 1310);
+	expect(serverItems.items.get(700)).toMatchObject({ clientId: 700, nameXml: 'waiting' });
+
+	duplicateServerItemsForClient(serverItems, 500, 600);
+	expect(serverItems.items.get(600)).toMatchObject({ clientId: 600, nameXml: 'sword' });
+
+	removeServerItemsForClients(serverItems, [500]);
+	expect([...serverItems.items.keys()]).toEqual([700, 600]);
 });
