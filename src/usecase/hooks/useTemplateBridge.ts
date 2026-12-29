@@ -1,3 +1,4 @@
+import type { ThingRef } from '~/usecase/util/editHistory';
 import type { Sprite, ThingType, ThingCategory, SpriteTemplate } from '~/lib/formats/tibia';
 
 import React from 'react';
@@ -6,14 +7,10 @@ import { emit, listen } from '@tauri-apps/api/event';
 
 import { nextSpriteBase } from '~/usecase/util/spriteIds';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
+import { refreshCategoryCount } from '~/usecase/util/editHistory';
+import { linkNewServerItem } from '~/lib/formats/tibia/serverItemUtils';
 import { decodeSheet, createSheetTiles } from '~/usecase/util/templateSheet';
-import {
-	getCategoryMap,
-	setCategoryCount,
-	getCategoryStartId,
-	templateItemToThing,
-	ThingCategory as Categories
-} from '~/lib/formats/tibia';
+import { getCategoryMap, getCategoryStartId, templateItemToThing, ThingCategory as Categories } from '~/lib/formats/tibia';
 
 interface ThingRequest {
 	id: number;
@@ -26,8 +23,7 @@ interface ApplyRequest {
 }
 
 export const useTemplateBridge = () => {
-	const { data, getThing, updateThing, formatConfig, markAsNewItem, ensureServerItem, notifyDataChanged, notifySpritesLoaded } =
-		useAssetData();
+	const { data, getThing, beginEdit, commitEdit, formatConfig, markAsNewItems } = useAssetData();
 
 	const dataRef = React.useRef(data);
 	dataRef.current = data;
@@ -100,6 +96,7 @@ export const useTemplateBridge = () => {
 				}
 			}
 
+			const before = beginEdit();
 			const spriteIdByTile = new Map<number, number>();
 			const createdSpriteIds: number[] = [];
 			let nextId = nextSpriteBase(current.sprites, current.spritesCount);
@@ -130,7 +127,7 @@ export const useTemplateBridge = () => {
 
 			current.spritesCount = Math.max(current.spritesCount, nextId - 1);
 
-			let created = 0;
+			const things: ThingRef[] = [];
 			for (const item of template.items) {
 				const category = item.category as ThingCategory;
 				const map = getCategoryMap(current, category);
@@ -141,18 +138,18 @@ export const useTemplateBridge = () => {
 
 				const thing: ThingType = templateItemToThing(item, thingId, spriteIndex, formatRef.current.config);
 				map.set(thingId, thing);
-				setCategoryCount(current, category, map.size);
-				updateThing(thingId, category, thing);
-				markAsNewItem(thingId, category);
-				if (category === Categories.ITEM) ensureServerItem(thingId);
-				created++;
+				refreshCategoryCount(current, category, formatRef.current.config);
+				if (category === Categories.ITEM && current.serverItems) {
+					linkNewServerItem(current.serverItems, thing, current.version.value);
+				}
+				things.push({ category, id: thingId });
 			}
 
-			notifyDataChanged(createdSpriteIds);
-			notifySpritesLoaded();
-			return created;
+			commitEdit('Apply template', before, { things, spriteIds: createdSpriteIds });
+			markAsNewItems(things);
+			return things.length;
 		},
-		[updateThing, markAsNewItem, ensureServerItem, notifyDataChanged, notifySpritesLoaded]
+		[beginEdit, commitEdit, markAsNewItems]
 	);
 
 	React.useEffect(() => {

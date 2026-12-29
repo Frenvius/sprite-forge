@@ -5,11 +5,13 @@ use std::path::Path;
 use image::{imageops, RgbaImage};
 
 use crate::dat_writer::{read_thing, write_thing_neutral, FrameGroup, Reader, ThingType};
-use crate::spr_manager::decompress_to_rgba;
+use crate::spr_manager::{compress_to_rle, decompress_to_rgba};
 
 const MAGIC: &[u8; 4] = b"SFPK";
 const FORMAT_VERSION: u16 = 1;
 const SPRITE_SIZE: u32 = 32;
+const MIN_ENTRY_BYTES: usize = 15;
+const MIN_POOL_BYTES: usize = 13;
 pub const FLAG_TRANSPARENCY: u8 = 0b0000_0010;
 
 pub struct SpriteInput {
@@ -169,6 +171,10 @@ pub fn count_entry_sprites(thing: &ThingType) -> u32 {
     ids.len() as u32
 }
 
+fn to_transparent_layout(rle: &[u8]) -> Vec<u8> {
+    compress_to_rle(&decompress_to_rgba(rle, false), true)
+}
+
 pub fn write_pack(
     out_path: &str,
     append_path: Option<&str>,
@@ -184,6 +190,16 @@ pub fn write_pack(
         }
         _ => PackData { client_version, flags, entries: Vec::new(), pool: Vec::new() },
     };
+
+    let stored_transparent = data.flags & FLAG_TRANSPARENCY != 0;
+    let added_transparent = flags & FLAG_TRANSPARENCY != 0;
+    if added_transparent && !stored_transparent {
+        for pooled in data.pool.iter_mut().filter(|pooled| !pooled.is_empty) {
+            pooled.rle = to_transparent_layout(&pooled.rle);
+            pooled.hash = fnv1a_64(&pooled.rle);
+        }
+    }
+    let convert_added = stored_transparent && !added_transparent;
 
     let mut hash_index: HashMap<u64, u32> = HashMap::new();
     for (i, p) in data.pool.iter().enumerate() {
@@ -210,11 +226,12 @@ pub fn write_pack(
                 local_to_pool.insert(local, 0);
                 continue;
             }
-            let hash = fnv1a_64(&s.rle);
+            let rle = if convert_added { to_transparent_layout(&s.rle) } else { s.rle.clone() };
+            let hash = fnv1a_64(&rle);
             let pool_id = match hash_index.get(&hash) {
                 Some(&id) => id,
                 None => {
-                    data.pool.push(PoolSprite { hash, is_empty: false, rle: s.rle.clone() });
+                    data.pool.push(PoolSprite { hash, is_empty: false, rle });
                     let id = data.pool.len() as u32;
                     hash_index.insert(hash, id);
                     id
@@ -235,7 +252,7 @@ pub fn write_pack(
     }
 
     data.client_version = client_version;
-    data.flags = flags;
+    data.flags = flags | (data.flags & FLAG_TRANSPARENCY);
 
     let buffer = serialize_pack(&data);
 
@@ -297,7 +314,7 @@ pub fn read_pack(bytes: &[u8]) -> Result<PackData, String> {
     let flags = r.u8()?;
     let entry_count = r.u32()? as usize;
 
-    let mut entries = Vec::with_capacity(entry_count);
+    let mut entries = Vec::with_capacity(entry_count.min(r.rest().len() / MIN_ENTRY_BYTES));
     for _ in 0..entry_count {
         let category = r.u8()?;
         let name = r.string()?;
@@ -316,7 +333,7 @@ pub fn read_pack(bytes: &[u8]) -> Result<PackData, String> {
     }
 
     let pool_count = r.u32()? as usize;
-    let mut pool = Vec::with_capacity(pool_count);
+    let mut pool = Vec::with_capacity(pool_count.min(r.rest().len() / MIN_POOL_BYTES));
     for _ in 0..pool_count {
         let hash = read_u64(&mut r)?;
         let is_empty = r.bool()?;
@@ -349,5 +366,63 @@ pub fn pool_rgba(pool: &PoolSprite, transparent: bool) -> Vec<u8> {
         vec![0u8; (SPRITE_SIZE * SPRITE_SIZE * 4) as usize]
     } else {
         decompress_to_rgba(&pool.rle, transparent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dat_reader::empty_thing;
+
+    fn pixels(color: [u8; 4]) -> Vec<u8> {
+        let mut rgba = vec![0u8; 4096];
+        rgba[..4].copy_from_slice(&color);
+        rgba[4..8].copy_from_slice(&[0, 0, 0, color[3]]);
+        rgba
+    }
+
+    fn append(path: &str, transparent: bool, color: [u8; 4]) {
+        let mut thing = empty_thing(100, "item");
+        thing.sprite_index = vec![1];
+        let rgba = pixels(color);
+        let sprite = SpriteInput { is_empty: false, rle: compress_to_rle(&rgba, transparent), rgba };
+        let entry = PackEntryInput { category: 1, name: "entry".to_string(), thing };
+        let flags = if transparent { FLAG_TRANSPARENCY } else { 0 };
+        write_pack(path, Some(path), 860, flags, vec![entry], &HashMap::from([(1, sprite)])).unwrap();
+    }
+
+    fn decoded(path: &str) -> Vec<Vec<u8>> {
+        let data = read_pack(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(data.flags & FLAG_TRANSPARENCY, FLAG_TRANSPARENCY);
+        assert!(data.pool.iter().all(|p| p.hash == fnv1a_64(&p.rle)));
+        data.entries.iter().map(|e| pool_rgba(&data.pool[e.thing.sprite_index[0] as usize - 1], true)).collect()
+    }
+
+    #[test]
+    fn appending_across_transparency_modes_keeps_every_pixel() {
+        for first_transparent in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.sfp").to_string_lossy().to_string();
+            let (opaque, translucent) = ([10, 20, 30, 255], [40, 50, 60, 128]);
+            let colors = if first_transparent { [translucent, opaque] } else { [opaque, translucent] };
+
+            append(&path, first_transparent, colors[0]);
+            append(&path, !first_transparent, colors[1]);
+
+            assert_eq!(decoded(&path), vec![pixels(colors[0]), pixels(colors[1])]);
+        }
+    }
+
+    #[test]
+    fn huge_declared_counts_are_errors() {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&[1, 0, 0x5C, 0x03, 0]);
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_pack(&bytes).is_err());
+
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&[1, 0, 0x5C, 0x03, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_pack(&bytes).is_err());
     }
 }

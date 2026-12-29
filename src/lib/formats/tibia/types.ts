@@ -328,6 +328,7 @@ export interface ClientVersion {
 }
 
 export interface AssetData {
+	isNew?: boolean;
 	datPath?: string;
 	sprPath?: string;
 	otbPath?: string;

@@ -55,7 +55,7 @@ export const tibiaHandler: FormatHandler = {
 			throw new Error('No data or file paths available for compilation');
 		}
 
-		const datChanged = modifiedItems.size > 0 || modifiedSprites.size > 0 || !!forceDatWrite;
+		const datChanged = modifiedItems.size > 0 || modifiedSprites.size > 0 || !!forceDatWrite || !!data.isNew;
 		const hasOtb = !!data.otbPath && !!data.serverItems;
 		const serverChanged = hasOtb && (modifiedServerIds.size > 0 || (autoSyncServer && datChanged));
 

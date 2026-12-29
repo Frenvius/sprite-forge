@@ -2,6 +2,8 @@ import type { ThingType, AssetData } from './types';
 
 import { invoke } from '@tauri-apps/api/core';
 
+import { log } from '~/lib/log';
+
 export const SERVER_ITEM_TYPE = {
 	None: 0,
 	Ground: 1,
@@ -96,6 +98,7 @@ export interface ServerItemData {
 	xmlPath?: string;
 	profileId: string;
 	xmlExisted: boolean;
+	xmlUnreadable?: boolean;
 	items: Map<number, ServerItem>;
 	byClientId: Map<number, number[]>;
 	xmlOrphans?: Map<number, ItemsXmlEntry>;
@@ -387,6 +390,7 @@ export async function loadServerItems(otbPath: string, xmlPath?: string): Promis
 	let xml: null | Map<number, ItemsXmlEntry> = null;
 	let xmlRaw: string | undefined;
 	let markerProfile: null | string = null;
+	let xmlUnreadable = false;
 	const xmlExisted = !!xmlPath;
 	if (xmlPath) {
 		try {
@@ -396,12 +400,13 @@ export async function loadServerItems(otbPath: string, xmlPath?: string): Promis
 			const m = text.match(PROFILE_MARKER);
 			if (m && PROFILE_IDS.includes(m[1])) markerProfile = m[1];
 		} catch (err) {
-			console.error('Failed to read items.xml:', err);
+			log.error('Failed to read items.xml, it is left untouched on save', err);
+			xmlUnreadable = true;
 		}
 	}
 	const writeXmlPath = xmlPath ?? deriveXmlPath(otbPath);
 	const profileId = markerProfile ?? loadCachedProfile(otbPath) ?? deduceProfileId(otb.minorVersion);
-	return buildServerItems(otb, xml, otbPath, writeXmlPath, xmlExisted, profileId, xmlRaw);
+	return { ...buildServerItems(otb, xml, otbPath, writeXmlPath, xmlExisted, profileId, xmlRaw), xmlUnreadable };
 }
 
 export function createServerItem(serverId: number, clientId: number): ServerItem {
@@ -690,10 +695,16 @@ function serializeItemRun(items: ServerItem[]): string {
 	return body;
 }
 
-export function serializeItemsXml(items: ServerItem[], profileId?: string): string {
+const XML_DECLARATION = /^\s*<\?xml[^>]*\?>/;
+
+export function serializeItemsXml(
+	items: ServerItem[],
+	profileId?: string,
+	declaration = '<?xml version="1.0" encoding="UTF-8"?>'
+): string {
 	const body = serializeItemRun(items);
 	const marker = profileId ? `\t<!-- sprite-forge: profile=${profileId} -->\n` : '';
-	return `<?xml version="1.0" encoding="UTF-8"?>\n<items>\n${marker}${body}</items>\n`;
+	return `${declaration}\n<items>\n${marker}${body}</items>\n`;
 }
 
 interface XmlItemSpan {
@@ -853,8 +864,9 @@ export async function compileServerItems(
 	const result = reconcileServerItems(data, autoSync, clientVersion);
 
 	const items = Array.from(sd.items.values());
+	await invoke('backup_file', { path: sd.otbPath });
 	await writeOtbFile(sd.otbPath, sd.meta, items);
-	if (sd.xmlPath && (sd.xmlExisted || items.some(hasXmlData))) {
+	if (sd.xmlPath && !sd.xmlUnreadable && (sd.xmlExisted || items.some(hasXmlData))) {
 		let content: null | string = null;
 		if (sd.xmlRaw != null && sd.xmlOriginal) {
 			content = patchItemsXml(sd.xmlRaw, sd.xmlOriginal, sd.items, sd.xmlOrphans, sd.profileId);
@@ -871,9 +883,10 @@ export async function compileServerItems(
 					xmlItems.push(orphanToServerItem(id, entry));
 				}
 			}
-			content = serializeItemsXml(xmlItems, sd.profileId);
+			content = serializeItemsXml(xmlItems, sd.profileId, sd.xmlRaw?.match(XML_DECLARATION)?.[0]);
 		}
-		await invoke('write_json_file', { content, path: sd.xmlPath });
+		await invoke('backup_file', { path: sd.xmlPath });
+		await invoke('write_text_keeping_encoding', { content, path: sd.xmlPath });
 		sd.xmlRaw = content;
 		sd.xmlExisted = true;
 		try {

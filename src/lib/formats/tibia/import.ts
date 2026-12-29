@@ -113,8 +113,6 @@ export async function importObjectSheet(
 			categoryMap.set(thing.id, updatedThing);
 		}
 
-		Object.assign(thing, updatedThing);
-
 		const spriteIds = sprites.map((s) => s.id);
 
 		log.info(`Imported ${spriteIds.length} sprite(s) into ${updatedThing.category} ${updatedThing.id}`);

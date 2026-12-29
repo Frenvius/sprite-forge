@@ -88,8 +88,11 @@ export const Toolbar = () => {
 		setError,
 		clearData,
 		isLoading,
+		beginEdit,
 		setLoading,
+		commitEdit,
 		replaceData,
+		applyDrafts,
 		compileFiles,
 		formatConfig,
 		markDatDirty,
@@ -171,13 +174,14 @@ export const Toolbar = () => {
 			}
 			const pixelsArrays = event.payload.pixels.map((arr) => new Uint8Array(arr));
 			try {
+				const before = beginEdit();
 				const results = await addSpritesBatch(data, pixelsArrays);
 				const added = results
 					.filter((r) => r.success)
 					.map((r) => r.spriteId!)
 					.filter((id) => id !== undefined);
 				const failed = results.filter((r) => !r.success);
-				notifyDataChanged(added);
+				commitEdit('Import slices', before, { spriteIds: added });
 				toast({
 					title: `Imported ${added.length} sprite${added.length === 1 ? '' : 's'} from slicer`,
 					description:
@@ -192,7 +196,7 @@ export const Toolbar = () => {
 			void unlistenQuery.then((u) => u());
 			void unlistenImport.then((u) => u());
 		};
-	}, [data, notifyDataChanged, toast]);
+	}, [data, toast, beginEdit, commitEdit]);
 
 	const handleOptimize = () => {
 		setOptimizerOpen(true);
@@ -207,6 +211,14 @@ export const Toolbar = () => {
 		if (!data) return null;
 
 		const hasUnsavedEdits = modifiedSinceCompile.size > 0 || modifiedSprites.size > 0;
+		if (hasPendingDraft) {
+			toast({
+				variant: 'destructive',
+				title: 'Save your edits first',
+				description: 'Objects marked with a dot have edits that were not applied to them, and optimizing would discard those.'
+			});
+			return null;
+		}
 		if (hasUnsavedEdits && getFormat(data.formatId ?? 'tibia')?.optimizerReadsDisk) {
 			toast({
 				variant: 'destructive',
@@ -269,7 +281,6 @@ export const Toolbar = () => {
 		try {
 			setLoading(true);
 			setError(null);
-			setOriginalSprPath(null); // Reset original path on new load
 
 			const handler = getFormat(formatId);
 			if (!handler) throw new Error(`No format handler registered for '${formatId}'`);
@@ -292,6 +303,7 @@ export const Toolbar = () => {
 			});
 
 			setData(loaded, null as any);
+			setOriginalSprPath(null);
 			clearModifiedTracking();
 			setFormatConfig(loadedConfig);
 
@@ -313,6 +325,18 @@ export const Toolbar = () => {
 					label: `${loaded.version?.label ?? handler.config.name} · ${folderName}`
 				})
 			);
+
+			const unreadableServerFile =
+				serverPaths?.otbPath && !loaded.serverItems ? 'items.otb' : loaded.serverItems?.xmlUnreadable ? 'items.xml' : null;
+			if (unreadableServerFile) {
+				toast({
+					duration: 10000,
+					variant: 'destructive',
+					title: `${unreadableServerFile} could not be read`,
+					description:
+						'The project is open without its data, and compiling leaves that file untouched. Fix the file and open again.'
+				});
+			}
 
 			const protectedPaths = ['Program Files', 'Program Files (x86)', 'Windows', 'System32', 'ProgramData'];
 
@@ -358,6 +382,7 @@ export const Toolbar = () => {
 		if (!(await confirmLeaving())) return;
 		const isTibia = opts.formatId === 'tibia';
 		const emptyData: AssetData = {
+			isNew: true,
 			itemsCount: 0,
 			outfitsCount: 0,
 			effectsCount: 0,
@@ -375,6 +400,7 @@ export const Toolbar = () => {
 			version: isTibia ? opts.version : { ...opts.version, value: 0, label: handler.config.name }
 		};
 		setData(emptyData, null as any);
+		setOriginalSprPath(null);
 		clearModifiedTracking();
 		setFormatConfig(handler.config);
 		setNewAssetDialogOpen(false);
@@ -453,14 +479,15 @@ export const Toolbar = () => {
 
 	const handleCompile = async (): Promise<boolean> => {
 		if (hasPendingDraft) {
-			const compileWithoutDraft = await confirm({
+			const choice = await confirm({
 				variant: 'warning',
-				confirmLabel: 'Compile without them',
+				confirmLabel: 'Apply and compile',
+				alternateLabel: 'Compile without them',
 				title: 'Some edits are not applied yet',
-				description:
-					'The properties panel has edits you did not save to the object. Go back and press Save there to include them.'
+				description: 'Objects marked with a dot have edits that were not saved to them. Apply them before compiling?'
 			});
-			if (compileWithoutDraft !== true) return false;
+			if (!choice) return false;
+			if (choice !== 'alternate') applyDrafts();
 		}
 
 		const isFreshProject = !!data && (!data.datPath || !data.sprPath);

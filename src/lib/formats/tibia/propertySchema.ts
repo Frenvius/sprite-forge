@@ -18,6 +18,7 @@ export interface PropertyField {
 export interface PropertyFieldGrid {
 	columns: 2;
 	type: 'grid';
+	show?: string;
 	indent?: boolean;
 	fields: PropertyField[];
 }
@@ -194,6 +195,7 @@ export const TIBIA_PROPERTY_SCHEMA: SchemaEntry[] = [
 				columns: 2,
 				type: 'grid',
 				indent: true,
+				show: 'showOffsetValues',
 				fields: [
 					{ label: 'X', type: 'number', key: 'offsetX', enabledBy: 'hasOffset' },
 					{ label: 'Y', type: 'number', key: 'offsetY', enabledBy: 'hasOffset' }
@@ -242,10 +244,10 @@ export const TIBIA_PROPERTY_SCHEMA: SchemaEntry[] = [
 		title: 'Layer Position',
 		show: 'showLayerPosition',
 		fields: [
-			{ type: 'toggle', key: 'isLyingObject', label: 'Lying Object' },
-			{ type: 'toggle', key: 'isOnTop', label: 'Always On Top' },
+			{ type: 'toggle', show: 'isItem', key: 'isLyingObject', label: 'Lying Object' },
+			{ type: 'toggle', key: 'isOnTop', show: 'isItem', label: 'Always On Top' },
 			{ type: 'toggle', key: 'topEffect', label: 'Top Effect', show: 'showTopEffect' },
-			{ type: 'toggle', key: 'isOnBottom', label: 'Always On Bottom' },
+			{ type: 'toggle', show: 'isItem', key: 'isOnBottom', label: 'Always On Bottom' },
 			{ type: 'toggle', key: 'isGroundBorder', label: 'Ground Border', show: 'showGroundBorder' },
 			{ type: 'toggle', key: 'floorChange', label: 'Floor Change', show: 'showFloorChange' }
 		]

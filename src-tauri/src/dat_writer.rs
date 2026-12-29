@@ -357,6 +357,21 @@ impl MetadataFlags6 {
     const LAST_FLAG: u8 = 0xff;
 }
 
+pub(crate) fn decode_legacy_string(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
+    }
+}
+
+pub(crate) fn encode_legacy_string(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|c| u8::try_from(c).ok())
+        .collect::<Option<Vec<u8>>>()
+        .filter(|bytes| decode_legacy_string(bytes) == text)
+        .unwrap_or_else(|| text.as_bytes().to_vec())
+}
+
 pub struct DatWriter<W: Write> {
     writer: W,
     version: u32,
@@ -407,8 +422,9 @@ impl<W: Write> DatWriter<W> {
     }
 
     fn write_string(&mut self, s: &str) -> io::Result<()> {
-        self.write_u16_le(s.len() as u16)?;
-        self.writer.write_all(s.as_bytes())
+        let bytes = encode_legacy_string(s);
+        self.write_u16_le(bytes.len() as u16)?;
+        self.writer.write_all(&bytes)
     }
 
     pub fn write_header(&mut self, signature: u32, items_count: u16, outfits_count: u16, effects_count: u16, missiles_count: u16) -> io::Result<()> {
@@ -517,6 +533,10 @@ impl<W: Write> DatWriter<W> {
     }
 
     fn write_non_item_properties_v1(&mut self, thing: &ThingType) -> io::Result<()> {
+        if thing.pickupable {
+            self.write_u8(MetadataFlags1::PICKUPABLE)?;
+        }
+
         if thing.has_light {
             self.write_u8(MetadataFlags1::HAS_LIGHT)?;
             self.write_u16_le(thing.light_level)?;
@@ -641,6 +661,10 @@ impl<W: Write> DatWriter<W> {
     }
 
     fn write_non_item_properties_v2(&mut self, thing: &ThingType) -> io::Result<()> {
+        if thing.pickupable {
+            self.write_u8(MetadataFlags2::PICKUPABLE)?;
+        }
+
         if thing.has_light {
             self.write_u8(MetadataFlags2::HAS_LIGHT)?;
             self.write_u16_le(thing.light_level)?;
@@ -763,6 +787,10 @@ impl<W: Write> DatWriter<W> {
     }
 
     fn write_non_item_properties_v3(&mut self, thing: &ThingType) -> io::Result<()> {
+        if thing.pickupable {
+            self.write_u8(MetadataFlags3::PICKUPABLE)?;
+        }
+
         if thing.has_light {
             self.write_u8(MetadataFlags3::HAS_LIGHT)?;
             self.write_u16_le(thing.light_level)?;
@@ -1369,11 +1397,19 @@ impl<W: Write> DatWriter<W> {
             }
         }
 
-        for &sprite_id in &thing.sprite_index {
-            if self.extended {
-                self.write_u32_le(sprite_id)?;
-            } else {
-                self.write_u16_le(sprite_id as u16)?;
+        let z_slice = thing.width as usize
+            * thing.height as usize
+            * thing.layers as usize
+            * thing.pattern_x as usize
+            * thing.pattern_y as usize;
+        let stored_slices = if self.version > 750 { thing.pattern_z as usize } else { 1 };
+        for frame in thing.sprite_index.chunks((z_slice * thing.pattern_z as usize).max(1)) {
+            for &sprite_id in frame.iter().take(z_slice * stored_slices) {
+                if self.extended {
+                    self.write_u32_le(sprite_id)?;
+                } else {
+                    self.write_u16_le(sprite_id as u16)?;
+                }
             }
         }
 
@@ -2079,4 +2115,98 @@ pub fn write_dat_from_buffer(buffer: &[u8]) -> Result<(), String> {
         effects,
         missiles,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dat_reader::{empty_thing, DatReader};
+
+    fn write_and_read(
+        path: &str,
+        version: u32,
+        outfits: Vec<ThingType>,
+        effects: Vec<ThingType>,
+        items: Vec<ThingType>,
+    ) -> (Vec<ThingType>, Vec<ThingType>, Vec<ThingType>) {
+        let extended = version >= 960;
+        let items_max = 99 + items.len() as u16;
+        let outfits_max = outfits.len() as u16;
+        let effects_max = effects.len() as u16;
+        write_dat_file(
+            path, 1, version, extended, false, false, 100, items_max, 1, outfits_max, 1, effects_max, 1, 0, items, outfits, effects,
+            Vec::new(),
+        )
+        .unwrap();
+        let mut reader = DatReader::open(path).unwrap();
+        reader.set_version(version);
+        let (_, items, outfits, effects, _) = reader.read_dat().unwrap();
+        (items, outfits, effects)
+    }
+
+    #[test]
+    fn latin1_market_names_survive_a_read_and_write_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.dat").to_string_lossy().to_string();
+        let mut item = empty_thing(100, "item");
+        item.sprite_index = vec![1];
+        item.is_market_item = true;
+        item.market_name = "jalape\u{F1}o".to_string();
+
+        let (items, _, _) = write_and_read(&path, 986, Vec::new(), Vec::new(), vec![item]);
+        let first = std::fs::read(&path).unwrap();
+        assert!(first.windows(10).any(|w| w == b"\x08\x00jalape\xF1o"));
+        assert_eq!(items[0].market_name, "jalape\u{F1}o");
+
+        write_and_read(&path, 986, Vec::new(), Vec::new(), items);
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn strings_that_latin1_would_make_ambiguous_stay_utf8() {
+        let name = "jalape\u{ef}\u{bf}\u{bd}o";
+        assert_eq!(decode_legacy_string(&encode_legacy_string(name)), name);
+    }
+
+    #[test]
+    fn strings_outside_latin1_stay_utf8() {
+        let name = "\u{4E2D} \u{F1}";
+        assert_eq!(encode_legacy_string(name), name.as_bytes());
+        assert_eq!(decode_legacy_string(name.as_bytes()), name);
+    }
+
+    #[test]
+    fn versions_without_pattern_z_store_only_the_first_slice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.dat").to_string_lossy().to_string();
+        let mut outfit = empty_thing(1, "outfit");
+        outfit.pattern_x = 2;
+        outfit.pattern_z = 2;
+        outfit.frames = 3;
+        outfit.sprite_index = (1..=12).collect();
+        let mut effect = empty_thing(1, "effect");
+        effect.sprite_index = vec![99];
+        effect.has_light = true;
+        effect.light_level = 4;
+
+        let (_, outfits, effects) = write_and_read(&path, 740, vec![outfit], vec![effect], Vec::new());
+
+        assert_eq!(outfits[0].sprite_index, vec![1, 2, 5, 6, 9, 10]);
+        assert_eq!((effects[0].sprite_index.clone(), effects[0].light_level), (vec![99], 4));
+    }
+
+    #[test]
+    fn pickupable_effects_keep_the_flag_on_old_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.dat").to_string_lossy().to_string();
+        for version in [710, 740, 760] {
+            let mut effect = empty_thing(1, "effect");
+            effect.sprite_index = vec![1];
+            effect.pickupable = true;
+
+            let (_, _, effects) = write_and_read(&path, version, Vec::new(), vec![effect], Vec::new());
+
+            assert!(effects[0].pickupable, "version {}", version);
+        }
+    }
 }

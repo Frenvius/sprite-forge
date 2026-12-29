@@ -2,20 +2,33 @@ import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 import { useToast } from './useToast';
-import { type Sprite } from '~/lib/formats/tibia';
 import { useDragDrop } from '~/usecase/context/DragDropContext';
+import { type Sprite, type AssetData } from '~/lib/formats/tibia';
 import { useListViewMode } from '~/usecase/hooks/useListViewMode';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
+import { loadSprites, loadSpritesLz4 } from '~/lib/formats/sprites';
 import { useGeneralSettings } from '~/usecase/context/GeneralSettingsContext';
+import { isDialogOpen, isEditableTarget } from '~/usecase/util/keyboardTarget';
+
+const toSprite = (data: AssetData, id: number, rgbaPixels: Uint8Array, compressedPixels: Uint8Array): Sprite => ({
+	id,
+	rgbaPixels,
+	compressedPixels,
+	transparent: data.transparency,
+	isEmpty: rgbaPixels.every((value) => value === 0)
+});
 
 export const useSpriteList = () => {
 	const {
 		data,
+		runEdit,
+		beginEdit,
+		isLoading,
 		spriteSize,
+		commitEdit,
 		updateCounter,
 		openedSpriteId,
 		setOpenedSpriteId,
-		notifyDataChanged,
 		notifySpritesLoaded,
 		highlightedSpriteId,
 		spriteImportVersion,
@@ -92,10 +105,6 @@ export const useSpriteList = () => {
 		let cancelled = false;
 
 		const loadSpritesForCurrentPage = async () => {
-			const { loadSprites, loadSpritesLz4 } = await import('~/lib/formats/sprites');
-
-			if (cancelled) return;
-
 			const PREFETCH_PAGES = 2;
 			const pagesToLoad = Math.min(PREFETCH_PAGES + 1, totalPages - currentPage + 1);
 
@@ -227,55 +236,27 @@ export const useSpriteList = () => {
 		}
 	}, [highlightedSpriteId, currentPage]);
 
-	const handleDeleteSprite = (ids: number | number[]) => {
-		if (!data || !data.sprites) return;
+	const handleDeleteSprite = async (ids: number | number[]) => {
+		if (!data) return;
+		const spriteIds = (Array.isArray(ids) ? [...ids] : [ids]).filter((id) => id >= 1 && id <= data.spritesCount);
+		if (spriteIds.length === 0) return;
+		await loadSprites(data, spriteIds);
 
-		const idList = Array.isArray(ids) ? [...ids].sort((a, b) => b - a) : [ids];
-		const modified: number[] = [];
-
-		for (const id of idList) {
-			if (id < 1 || id > data.spritesCount) continue;
-			const sprite = data.sprites.get(id);
-
-			if (id === data.spritesCount) {
-				data.sprites.delete(id);
-				data.spritesCount--;
-			} else if (sprite) {
-				sprite.isEmpty = true;
-				sprite.rgbaPixels = new Uint8Array(4096);
-				sprite.pixels = undefined;
-				sprite.compressedPixels = new Uint8Array(0);
-				sprite.imageData = undefined;
-			} else {
-				data.sprites.set(id, {
-					id,
-					isEmpty: true,
-					pixels: undefined,
-					imageData: undefined,
-					transparent: data.transparency,
-					rgbaPixels: new Uint8Array(4096),
-					compressedPixels: new Uint8Array(0)
-				});
+		runEdit('Delete sprites', { spriteIds }, () => {
+			for (const id of spriteIds.sort((a, b) => b - a)) {
+				if (id === data.spritesCount) {
+					data.sprites.delete(id);
+					data.spritesCount--;
+				} else {
+					data.sprites.set(id, toSprite(data, id, new Uint8Array(4096), new Uint8Array(0)));
+				}
 			}
-
-			if (openedSpriteId === id) setOpenedSpriteId(null);
-			modified.push(id);
-		}
-
-		if (modified.length === 0) return;
-
-		const deletedSet = new Set(modified);
-		if (highlightedSpriteId && deletedSet.has(highlightedSpriteId)) {
-			setHighlightedSpriteId(null);
-		}
-		setSelectedSpriteIds((prev) => {
-			const next = new Set(prev);
-			for (const id of modified) next.delete(id);
-			return next;
 		});
 
-		notifySpritesLoaded();
-		notifyDataChanged(modified);
+		const deleted = new Set(spriteIds);
+		if (openedSpriteId && deleted.has(openedSpriteId)) setOpenedSpriteId(null);
+		if (highlightedSpriteId && deleted.has(highlightedSpriteId)) setHighlightedSpriteId(null);
+		setSelectedSpriteIds((prev) => new Set([...prev].filter((id) => !deleted.has(id))));
 	};
 
 	const handleContextMenuTarget = (id: number) => {
@@ -324,8 +305,9 @@ export const useSpriteList = () => {
 							const tilesX = img.width / spriteSize;
 							const tilesY = img.height / spriteSize;
 
-							let lastCreatedId = targetSpriteId;
-							const modifiedSpriteIds: number[] = [];
+							if (targetSpriteId !== undefined) await loadSprites(data, [targetSpriteId]);
+							const before = beginEdit({ spriteIds: targetSpriteId === undefined ? [] : [targetSpriteId] });
+							const spriteIds: number[] = [];
 
 							for (let ty = 0; ty < tilesY; ty++) {
 								for (let tx = 0; tx < tilesX; tx++) {
@@ -347,50 +329,17 @@ export const useSpriteList = () => {
 									const compressResp = await invoke<ArrayBuffer>('compress_sprite_rgba', compressBuf);
 									const compressedPixels = compressResp instanceof Uint8Array ? compressResp : new Uint8Array(compressResp);
 
-									let spriteId: number;
-
-									if (targetSpriteId !== undefined && ty === 0 && tx === 0) {
-										spriteId = targetSpriteId;
-										const sprite = data.sprites.get(spriteId);
-										if (sprite) {
-											sprite.rgbaPixels = pixels;
-											sprite.compressedPixels = new Uint8Array(compressedPixels);
-											sprite.isEmpty = pixels.every((p) => p === 0);
-											sprite.imageData = undefined;
-											modifiedSpriteIds.push(spriteId);
-										}
-									} else if (targetSpriteId === undefined) {
-										let newId = data.spritesCount + 1;
-										while (data.sprites.has(newId)) {
-											newId++;
-										}
-										spriteId = newId;
-
-										const newSprite: Sprite = {
-											id: newId,
-											rgbaPixels: pixels,
-											imageData: undefined,
-											transparent: data.transparency,
-											isEmpty: pixels.every((p) => p === 0),
-											compressedPixels: new Uint8Array(compressedPixels)
-										};
-
-										data.sprites.set(newId, newSprite);
-										data.spritesCount = newId;
-										lastCreatedId = newId;
-										modifiedSpriteIds.push(newId);
-									}
+									const id = targetSpriteId ?? data.spritesCount + 1;
+									data.sprites.set(id, toSprite(data, id, pixels, new Uint8Array(compressedPixels)));
+									data.spritesCount = Math.max(data.spritesCount, id);
+									spriteIds.push(id);
 								}
 							}
 
-							if (lastCreatedId !== undefined) {
-								const lastPage = Math.ceil(lastCreatedId / itemsPerPage);
-								pendingNewSpriteId.current = lastCreatedId;
-								setCurrentPage(lastPage);
-							}
-
-							notifySpritesLoaded();
-							notifyDataChanged(modifiedSpriteIds);
+							commitEdit('Paste image', before, { spriteIds });
+							const lastId = spriteIds[spriteIds.length - 1];
+							pendingNewSpriteId.current = lastId;
+							setCurrentPage(Math.ceil(lastId / itemsPerPage));
 						};
 
 						img.onerror = () => {
@@ -414,7 +363,6 @@ export const useSpriteList = () => {
 			if (!data || !data.sprPath) return null;
 			const cached = data.sprites.get(id);
 			if (cached) return cached;
-			const { loadSprites } = await import('~/lib/formats/sprites');
 			await loadSprites(data, [id]);
 			notifySpritesLoaded();
 			return data.sprites.get(id) ?? null;
@@ -558,40 +506,20 @@ export const useSpriteList = () => {
 				const compressResp = await invoke<ArrayBuffer>('compress_sprite_rgba', compressBuf);
 				const compressedPixels = compressResp instanceof Uint8Array ? compressResp : new Uint8Array(compressResp);
 
-				const sprite = data.sprites.get(id);
-				if (sprite) {
-					sprite.rgbaPixels = pixels;
-					sprite.compressedPixels = compressedPixels;
-					sprite.isEmpty = pixels.every((p) => p === 0);
-					sprite.imageData = undefined;
-					sprite.pixels = undefined;
-				} else {
-					data.sprites.set(id, {
-						id,
-						compressedPixels,
-						rgbaPixels: pixels,
-						imageData: undefined,
-						transparent: data.transparency,
-						isEmpty: pixels.every((p) => p === 0)
-					});
-				}
-
-				notifySpritesLoaded();
-				notifyDataChanged([id]);
+				await loadSprites(data, [id]);
+				runEdit('Replace sprite', { spriteIds: [id] }, () => data.sprites.set(id, toSprite(data, id, pixels, compressedPixels)));
 				toast({ title: 'Replaced', description: `Sprite ${id} replaced from PNG` });
 			} catch (err) {
 				console.error('Replace failed:', err);
 				toast({ variant: 'destructive', title: 'Replace failed', description: String(err) });
 			}
 		},
-		[data, notifySpritesLoaded, notifyDataChanged, toast]
+		[data, toast, runEdit]
 	);
 
 	React.useEffect(() => {
 		const handlePaste = async (e: ClipboardEvent) => {
-			if (!data) return;
-			const target = e.target as null | HTMLElement;
-			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+			if (!data || isLoading || isEditableTarget(e.target) || isDialogOpen()) return;
 
 			e.preventDefault();
 			await pasteClipboardImage();
@@ -601,55 +529,45 @@ export const useSpriteList = () => {
 		return () => {
 			document.removeEventListener('paste', handlePaste);
 		};
-	}, [data, pasteClipboardImage]);
+	}, [data, isLoading, pasteClipboardImage]);
+
+	const isPanelActiveRef = React.useRef(false);
+
+	React.useEffect(() => {
+		const trackActivePanel = (event: PointerEvent) => {
+			isPanelActiveRef.current = !!scrollViewportRef.current?.contains(event.target as Node);
+		};
+		document.addEventListener('pointerdown', trackActivePanel, true);
+		return () => document.removeEventListener('pointerdown', trackActivePanel, true);
+	}, []);
 
 	React.useEffect(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key !== 'Delete') return;
-			if (!data) return;
-			if (document.activeElement?.tagName === 'INPUT') return;
+			if (e.key !== 'Delete' || !data || isLoading || !isPanelActiveRef.current) return;
+			if (isEditableTarget(e.target) || isDialogOpen()) return;
 
 			const targets =
 				selectedSpriteIds.size > 0 ? Array.from(selectedSpriteIds) : highlightedSpriteId ? [highlightedSpriteId] : [];
 			if (targets.length === 0) return;
 
 			e.preventDefault();
-			handleDeleteSprite(targets);
+			void handleDeleteSprite(targets);
 		};
 
 		document.addEventListener('keydown', handleKeyDown);
-		return () => {
-			document.removeEventListener('keydown', handleKeyDown);
-		};
-	}, [data, highlightedSpriteId, selectedSpriteIds]);
+		return () => document.removeEventListener('keydown', handleKeyDown);
+	}, [data, isLoading, highlightedSpriteId, selectedSpriteIds, handleDeleteSprite]);
 
 	const createNewSprite = () => {
 		if (!data) return;
-		let newId = data.spritesCount + 1;
-		while (data.sprites.has(newId)) {
-			newId++;
-		}
-
-		const newSprite: Sprite = {
-			id: newId,
-			isEmpty: true,
-			pixels: undefined,
-			imageData: undefined,
-			transparent: data.transparency,
-			rgbaPixels: new Uint8Array(4096),
-			compressedPixels: new Uint8Array(0)
-		};
-
-		data.sprites.set(newId, newSprite);
-		data.spritesCount = newId;
-
-		const lastPage = Math.ceil(newId / itemsPerPage);
+		const newId = data.spritesCount + 1;
+		runEdit('Create sprite', { spriteIds: [newId] }, () => {
+			data.sprites.set(newId, toSprite(data, newId, new Uint8Array(4096), new Uint8Array(0)));
+			data.spritesCount = newId;
+		});
 
 		pendingNewSpriteId.current = newId;
-		setCurrentPage(lastPage);
-
-		notifySpritesLoaded();
-		notifyDataChanged([newId]);
+		setCurrentPage(Math.ceil(newId / itemsPerPage));
 	};
 
 	const openSprite = (id: number) => {

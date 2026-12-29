@@ -1,3 +1,4 @@
+import type { ThingRef } from '~/usecase/util/editHistory';
 import type { ThingType, ThingCategory } from '~/lib/formats/tibia';
 import type { ImportRow, ImportThumb, ImportStats, ImportProgress } from '~/lib/formats/tibia/importViewer';
 
@@ -9,11 +10,14 @@ import { useToast } from './useToast';
 import { nextSpriteBase } from '~/usecase/util/spriteIds';
 import { useConfirm } from '~/usecase/context/ConfirmContext';
 import { useTransfer } from '~/usecase/context/TransferContext';
+import { adaptThing } from '~/lib/formats/conversion/adaptThing';
+import { refreshCategoryCount } from '~/usecase/util/editHistory';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
+import { linkNewServerItem } from '~/lib/formats/tibia/serverItemUtils';
 import {
-	setCategoryCount,
 	getCategoryStartId,
 	TIBIA_FORMAT_CONFIG,
+	ThingCategory as ThingCategoryValue,
 	getCategoryMap as getCategoryMapUtil
 } from '~/lib/formats/tibia';
 import {
@@ -35,7 +39,7 @@ export const useImportDialog = () => {
 	const { toast } = useToast();
 	const confirmDialog = useConfirm();
 	const { importOpen, closeImport, importPreset } = useTransfer();
-	const { data, updateThing, markAsNewItem, ensureServerItem, notifyDataChanged, notifySpritesLoaded } = useAssetData();
+	const { data, setDraft, beginEdit, commitEdit, markAsNewItems } = useAssetData();
 
 	const scrollRef = React.useRef<HTMLDivElement>(null);
 	const [gridWidth, setGridWidth] = React.useState(0);
@@ -293,6 +297,12 @@ export const useImportDialog = () => {
 			const base = nextSpriteBase(data.sprites, data.spritesCount);
 			const result = await importExtract(indices, base, data.transparency);
 
+			const replaceId = importPreset?.replaceId;
+			const replaceCategory = importPreset?.replaceCategory;
+			const replaced = replaceId != null && replaceCategory ? [{ id: replaceId, category: replaceCategory }] : [];
+			const before = beginEdit({ things: replaced });
+			const created: ThingRef[] = [];
+
 			let maxId = data.spritesCount;
 			for (const sprite of result.sprites) {
 				data.sprites.set(sprite.id, sprite);
@@ -300,35 +310,32 @@ export const useImportDialog = () => {
 			}
 			data.spritesCount = maxId;
 
-			const replaceId = importPreset?.replaceId;
-			const replaceCategory = importPreset?.replaceCategory;
 			let replaceUsed = false;
+			const converts = (data.formatId ?? 'tibia') === 'tibia' && data.version.value > 0;
+			const target = { version: data.version.value, frameGroups: data.frameGroups };
 
-			for (const thing of result.things) {
-				const cat = thing.category as ThingCategory;
+			for (const imported of result.things) {
+				const cat = imported.category as ThingCategory;
 				const map = getCategoryMapUtil(data, cat);
+				const replaces = !replaceUsed && replaceId != null && cat === replaceCategory && map.has(replaceId);
 
-				if (!replaceUsed && replaceId != null && cat === replaceCategory && map.has(replaceId)) {
-					thing.id = replaceId;
-					map.set(replaceId, thing as ThingType);
-					updateThing(replaceId, cat, thing as ThingType);
-					if (cat === ('item' as ThingCategory)) ensureServerItem(replaceId);
+				let id = replaces ? replaceId : getCategoryStartId(TIBIA_FORMAT_CONFIG, cat);
+				while (!replaces && map.has(id)) id++;
+
+				const thing = { ...(converts ? adaptThing(imported as ThingType, target) : (imported as ThingType)), id };
+				map.set(id, thing);
+				if (cat === ThingCategoryValue.ITEM && data.serverItems) linkNewServerItem(data.serverItems, thing, data.version.value);
+				if (replaces) {
 					replaceUsed = true;
-					continue;
+					setDraft(id, cat, null);
+				} else {
+					refreshCategoryCount(data, cat, TIBIA_FORMAT_CONFIG);
+					created.push({ id, category: cat });
 				}
-
-				let nextId = getCategoryStartId(TIBIA_FORMAT_CONFIG, cat);
-				while (map.has(nextId)) nextId++;
-				thing.id = nextId;
-				map.set(nextId, thing as ThingType);
-				setCategoryCount(data, cat, map.size);
-				updateThing(nextId, cat, thing as ThingType);
-				markAsNewItem(nextId, cat);
-				if (cat === ('item' as ThingCategory)) ensureServerItem(nextId);
 			}
 
-			notifyDataChanged(result.sprites.map((s) => s.id));
-			notifySpritesLoaded();
+			commitEdit('Import', before, { things: created, spriteIds: result.sprites.map(({ id }) => id) });
+			markAsNewItems(created);
 			toast({ description: `Imported ${result.things.length} object${result.things.length === 1 ? '' : 's'}` });
 			closeImport();
 		} catch (err) {
@@ -337,19 +344,7 @@ export const useImportDialog = () => {
 		} finally {
 			setBusy(false);
 		}
-	}, [
-		data,
-		selected,
-		importPreset,
-		confirmDialog,
-		updateThing,
-		markAsNewItem,
-		ensureServerItem,
-		notifyDataChanged,
-		notifySpritesLoaded,
-		toast,
-		closeImport
-	]);
+	}, [data, selected, importPreset, confirmDialog, setDraft, beginEdit, commitEdit, markAsNewItems, toast, closeImport]);
 
 	const getRow = React.useCallback((position: number) => metaRef.current.get(position), []);
 	const getThumb = React.useCallback((recordIndex: number) => thumbRef.current.get(recordIndex) ?? null, []);

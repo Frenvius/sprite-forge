@@ -36,7 +36,7 @@ async function loadSpritesScripted(data: AssetData, ids: number[]): Promise<void
 	try {
 		const resp = await invoke<Uint8Array>('forge_read_sprites', { ids: unique });
 		const parsed = parseRgbaSprites(resp, data.transparency);
-		for (const sp of parsed) data.sprites.set(sp.id, sp);
+		for (const sp of parsed) if (!data.sprites.has(sp.id)) data.sprites.set(sp.id, sp);
 	} catch (err) {
 		console.error('lua loadSprites failed', err);
 	}

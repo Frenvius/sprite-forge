@@ -191,6 +191,16 @@ fn parse_item(node: &Node) -> Result<OtbItem, String> {
             return Err(format!("Attribute 0x{:02X} value truncated", attr));
         }
         let value = &d[o..o + len];
+        let required = match attr {
+            ATTR_SERVER_ID | ATTR_CLIENT_ID | ATTR_GROUND_SPEED | ATTR_MINIMAP_COLOR => 2,
+            ATTR_MAX_READ_WRITE_CHARS | ATTR_MAX_READ_CHARS | ATTR_TRADE_AS => 2,
+            ATTR_LIGHT => 4,
+            ATTR_STACK_ORDER => 1,
+            _ => 0,
+        };
+        if len < required {
+            return Err(format!("Attribute 0x{:02X} needs {} bytes, has {}", attr, required, len));
+        }
         match attr {
             ATTR_SERVER_ID => item.server_id = u16::from_le_bytes([value[0], value[1]]),
             ATTR_CLIENT_ID => item.client_id = u16::from_le_bytes([value[0], value[1]]),
@@ -533,6 +543,17 @@ mod tests {
         assert_eq!(db.server_id, 2);
         assert_eq!(db.group, 14);
         assert_eq!(db.client_id, 0);
+    }
+
+    #[test]
+    fn short_attribute_values_are_errors() {
+        for attr in [ATTR_SERVER_ID, ATTR_LIGHT, ATTR_STACK_ORDER, ATTR_TRADE_AS] {
+            let mut data = 0u32.to_le_bytes().to_vec();
+            data.extend_from_slice(&[attr, 0, 0]);
+            let node = Node { type_byte: 0, data, children: Vec::new() };
+
+            assert!(parse_item(&node).is_err(), "attribute {:#X}", attr);
+        }
     }
 
     const SERVER_ITEM_TYPE_GROUND: u8 = 1;

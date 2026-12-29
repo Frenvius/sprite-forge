@@ -1,5 +1,5 @@
 use std::io;
-use crate::dat_writer::{ThingType, FrameDuration, FrameGroup};
+use crate::dat_writer::{decode_legacy_string, ThingType, FrameDuration, FrameGroup};
 
 pub(crate) fn empty_thing(id: u32, category: &str) -> ThingType {
     ThingType {
@@ -609,7 +609,7 @@ impl DatReader {
     fn read_string(&mut self) -> io::Result<String> {
         let len = self.read_u16_le()? as usize;
         self.ensure(len)?;
-        let s = String::from_utf8_lossy(&self.data[self.pos..self.pos + len]).to_string();
+        let s = decode_legacy_string(&self.data[self.pos..self.pos + len]);
         self.pos += len;
         Ok(s)
     }

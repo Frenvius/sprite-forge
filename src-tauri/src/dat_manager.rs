@@ -124,6 +124,20 @@ impl DatManager {
         Ok(())
     }
 
+    pub fn update_things(&mut self, path: &str, changed: [Vec<ThingType>; 4], removed: [Vec<u32>; 4]) {
+        let Some(data) = self.files.get_mut(path) else { return };
+        let collections = [&mut data.items, &mut data.outfits, &mut data.effects, &mut data.missiles];
+        for (category, ((collection, things), ids)) in (0u8..).zip(collections.into_iter().zip(changed).zip(removed)) {
+            for thing in things {
+                collection.insert(thing.id, thing);
+            }
+            for id in ids {
+                collection.remove(&id);
+                data.client_flags.remove(&(category, id));
+            }
+        }
+    }
+
     pub fn store_client_flags(&mut self, path: &str, client_flags: ClientFlags) {
         if let Some(data) = self.files.get_mut(path) {
             data.client_flags = client_flags;
@@ -532,3 +546,42 @@ impl DatManager {
 }
 
 pub type DatManagerState = Arc<Mutex<DatManager>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dat_reader::empty_thing;
+
+    fn found(manager: &DatManager, property: &str) -> Vec<u32> {
+        let properties = HashMap::from([(property.to_string(), true)]);
+        let bytes = manager.search_binary("a.dat", Some("item"), None, &properties, None, 0).unwrap();
+        let mut reader = crate::dat_writer::Reader::new(&bytes);
+        (0..reader.u32().unwrap())
+            .map(|_| {
+                let id = reader.u32().unwrap();
+                reader.take(8).unwrap();
+                let sprites = reader.u16().unwrap() as usize;
+                reader.take(sprites * 4).unwrap();
+                id
+            })
+            .collect()
+    }
+
+    #[test]
+    fn updated_things_are_searchable_and_removed_ones_are_not() {
+        let mut manager = DatManager::new();
+        let mut stackable = empty_thing(101, "item");
+        stackable.stackable = true;
+        manager.store_data("a.dat".into(), vec![empty_thing(100, "item"), stackable], vec![], vec![], vec![]).unwrap();
+
+        let mut changed = empty_thing(100, "item");
+        changed.stackable = true;
+        let mut added = empty_thing(102, "item");
+        added.stackable = true;
+        manager.update_things("a.dat", [vec![added, changed], vec![], vec![], vec![]], [vec![101], vec![], vec![], vec![]]);
+        manager.update_things("other.dat", Default::default(), Default::default());
+
+        assert_eq!(found(&manager, "stackable"), vec![100, 102]);
+        assert!(manager.get_data("other.dat").is_none());
+    }
+}

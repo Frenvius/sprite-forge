@@ -24,8 +24,8 @@ import { SpriteCanvas } from '~/components/commons/SpriteCanvas';
 import { ViewModeMenu } from '~/components/commons/ViewModeMenu';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
 import { ListPagination } from '~/components/commons/ListPagination';
-import { ThingCategory, TIBIA_FORMAT_CONFIG, toDisplayId } from '~/lib/formats/tibia';
 import { useGeneralSettings } from '~/usecase/context/GeneralSettingsContext';
+import { toDisplayId, ThingCategory, TIBIA_FORMAT_CONFIG } from '~/lib/formats/tibia';
 import { THUMB_BASE_PX, CANVAS_BASE_PX } from '~/components/Panels/ItemList/constants';
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '~/components/ui/tooltip';
 import { Select, SelectItem, SelectValue, SelectContent, SelectTrigger } from '~/components/ui/select';
@@ -52,7 +52,6 @@ export const ItemList = ({ dragHandle }: { dragHandle?: DragHandleProps }) => {
 		importGeneral,
 		createNewItem,
 		setInputValue,
-		updateCounter,
 		duplicateItem,
 		canFindSimilar,
 		copyProperties,
@@ -161,7 +160,6 @@ export const ItemList = ({ dragHandle }: { dragHandle?: DragHandleProps }) => {
 					<ScrollArea ref={scrollViewportRef} className="flex-1 [&>div>div]:!block">
 						<TooltipProvider>
 							<div
-								key={updateCounter}
 								className={cn(
 									'p-2 pb-16',
 									viewMode === 'list' && 'space-y-0.5',

@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
+import type { ThingType, ThingCategory } from './formats/tibia/types';
 
-import { ThingType, ThingCategory } from './tibia/types';
+import { invoke } from '@tauri-apps/api/core';
 
 export const SCHEMA_VERSION = 2;
 

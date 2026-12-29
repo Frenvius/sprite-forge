@@ -950,15 +950,17 @@ pub fn forge_save_itemdb(
 
     let mut db = items_state.lock().map_err(|e| e.to_string())?;
     if let Some(attrs) = attrs {
+        db.items.retain(|id, _| attrs.contains_key(id));
         for (id, mut bag) in attrs {
             let item = db.items.entry(id).or_default();
-            if let Some(AttrValue::Str(n)) = bag.remove("name") {
-                item.name = n;
-            }
+            item.name = match bag.remove("name") {
+                Some(AttrValue::Str(name)) => name,
+                _ => String::new(),
+            };
             if let Some(AttrValue::Num(c)) = bag.get("client_id") {
                 item.client = *c as u32;
             }
-            item.attrs.extend(bag);
+            item.attrs = bag.into_iter().collect();
         }
     }
     let db = &*db;

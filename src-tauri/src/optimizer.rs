@@ -5,7 +5,7 @@ use sha1::{Digest, Sha1};
 use tauri::Emitter;
 
 use crate::spr_manager::{SprFileReader, SprManagerState};
-use crate::spr_writer::{write_spr_file, SpriteWrite};
+use crate::spr_writer::{write_spr_file, SprFormat, SpriteWrite};
 
 pub(crate) type PixelHash = [u8; 20];
 
@@ -152,7 +152,8 @@ fn write_optimized_file(reader: &SprFileReader, kept: &[u32]) -> Result<String, 
     let temp_path = temp_path.to_string_lossy().to_string();
 
     let header = reader.get_header();
-    write_spr_file(&temp_path, header.signature, header.extended, sprites)
+    let format = SprFormat { signature: header.signature, extended: header.extended, skip_colorkey: header.skip_colorkey };
+    write_spr_file(&temp_path, format, sprites)
         .map_err(|e| format!("Failed to write temp file: {}", e))?;
     Ok(temp_path)
 }
@@ -260,6 +261,23 @@ mod tests {
     const A: Option<PixelHash> = Some([1; 20]);
     const B: Option<PixelHash> = Some([2; 20]);
     const C: Option<PixelHash> = Some([3; 20]);
+
+    #[test]
+    fn optimized_file_keeps_the_variant_of_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.spr").to_string_lossy().to_string();
+        let sprites = (1..=3).map(|id| SpriteWrite { id, is_empty: false, compressed_pixels: vec![0, 0, 1, 0, id as u8, 1, 2] });
+        let format = SprFormat { signature: 7, extended: true, skip_colorkey: false };
+        write_spr_file(&path, format, sprites.collect()).unwrap();
+
+        let temp_path = write_optimized_file(&SprFileReader::open(&path, true).unwrap(), &[1, 3]).unwrap();
+        let optimized = SprFileReader::open(&temp_path, true).unwrap();
+
+        assert!(!optimized.get_header().skip_colorkey);
+        assert_eq!(optimized.read_sprite(2).unwrap().compressed_pixels, vec![0, 0, 1, 0, 3, 1, 2]);
+        drop(optimized);
+        std::fs::remove_file(temp_path).unwrap();
+    }
 
     #[test]
     fn plan_classifies_and_renumbers_sprites() {

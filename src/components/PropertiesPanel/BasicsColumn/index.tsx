@@ -29,6 +29,7 @@ export const BasicsColumn = ({ preview, frameGroups }: BasicsColumnProps) => {
 		showPatternZ,
 		setOutfitData,
 		showDisplacement,
+		showOffsetValues,
 		showAnimateAlways,
 		supportsFrameGroups,
 		handlePropertyChange,
@@ -308,30 +309,32 @@ export const BasicsColumn = ({ preview, frameGroups }: BasicsColumnProps) => {
 												/>
 											</PropertyWithUndo>
 										</div>
-										<div className="grid grid-cols-2 gap-2 pl-2 border-l-2 border-border/30">
-											<div className="flex items-center gap-1">
-												<Label className="text-[10px] text-muted-foreground">X:</Label>
-												<PropertyWithUndo property="offsetX">
-													<NumberInput
-														value={draftItem.offsetX || 0}
-														disabled={!draftItem.hasOffset}
-														className="h-7 w-full text-right"
-														onChange={(val) => handlePropertyChange('offsetX', val)}
-													/>
-												</PropertyWithUndo>
+										{showOffsetValues && (
+											<div className="grid grid-cols-2 gap-2 pl-2 border-l-2 border-border/30">
+												<div className="flex items-center gap-1">
+													<Label className="text-[10px] text-muted-foreground">X:</Label>
+													<PropertyWithUndo property="offsetX">
+														<NumberInput
+															value={draftItem.offsetX || 0}
+															disabled={!draftItem.hasOffset}
+															className="h-7 w-full text-right"
+															onChange={(val) => handlePropertyChange('offsetX', val)}
+														/>
+													</PropertyWithUndo>
+												</div>
+												<div className="flex items-center gap-1">
+													<Label className="text-[10px] text-muted-foreground">Y:</Label>
+													<PropertyWithUndo property="offsetY">
+														<NumberInput
+															value={draftItem.offsetY || 0}
+															disabled={!draftItem.hasOffset}
+															className="h-7 w-full text-right"
+															onChange={(val) => handlePropertyChange('offsetY', val)}
+														/>
+													</PropertyWithUndo>
+												</div>
 											</div>
-											<div className="flex items-center gap-1">
-												<Label className="text-[10px] text-muted-foreground">Y:</Label>
-												<PropertyWithUndo property="offsetY">
-													<NumberInput
-														value={draftItem.offsetY || 0}
-														disabled={!draftItem.hasOffset}
-														className="h-7 w-full text-right"
-														onChange={(val) => handlePropertyChange('offsetY', val)}
-													/>
-												</PropertyWithUndo>
-											</div>
-										</div>
+										)}
 										{showDisplacementElevation && (
 											<div className="flex items-center justify-between">
 												<Label className="text-xs text-muted-foreground">Elevation</Label>

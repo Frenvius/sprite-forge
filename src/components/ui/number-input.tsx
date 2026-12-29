@@ -9,7 +9,7 @@ export interface NumberInputProps extends Omit<React.ComponentProps<'input'>, 't
 }
 
 const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
-	({ min, max, value, onChange, step = 1, disabled, className, ...props }, ref) => {
+	({ min, max, value, onBlur, onChange, step = 1, disabled, className, ...props }, ref) => {
 		const [internalValue, setInternalValue] = React.useState<string>(String(value ?? ''));
 
 		React.useEffect(() => {
@@ -19,9 +19,14 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
 		const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
 			const newValue = e.target.value;
 			setInternalValue(newValue);
-			if (onChange) {
+			if (onChange && newValue.trim() !== '') {
 				onChange(newValue);
 			}
+		};
+
+		const showCommittedValue = (e: React.FocusEvent<HTMLInputElement>) => {
+			setInternalValue(String(value ?? ''));
+			onBlur?.(e);
 		};
 
 		const handleIncrement = () => {
@@ -58,6 +63,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
 					disabled={disabled}
 					value={internalValue}
 					onChange={handleChange}
+					onBlur={showCommittedValue}
 					style={{
 						...props.style,
 						paddingRight: '1.1rem',

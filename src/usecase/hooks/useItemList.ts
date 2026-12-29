@@ -4,14 +4,21 @@ import React from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 
 import { useToast } from './useToast';
-import { importObjectSheet } from '~/lib/formats/tibia';
 import { useConfirm } from '~/usecase/context/ConfirmContext';
+import { useSheetImport } from '~/usecase/hooks/useSheetImport';
 import { useTransfer } from '~/usecase/context/TransferContext';
+import { refreshCategoryCount } from '~/usecase/util/editHistory';
 import { useListViewMode } from '~/usecase/hooks/useListViewMode';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
 import { getThumbnailSpriteIds } from '~/usecase/util/thumbnailUtils';
+import { storedForm, withoutTexture } from '~/usecase/util/thingDraft';
 import { confirmSpriteReplace } from '~/usecase/util/spriteImportUtils';
 import { useGeneralSettings } from '~/usecase/context/GeneralSettingsContext';
+import {
+	linkNewServerItem,
+	removeServerItemsForClients,
+	duplicateServerItemsForClient
+} from '~/lib/formats/tibia/serverItemUtils';
 import {
 	toDisplayId,
 	ThingCategory,
@@ -21,7 +28,7 @@ import {
 	createThingType,
 	getCategoryCount,
 	getCategoryRange,
-	setCategoryCount,
+	importObjectSheet,
 	getCategoryStartId,
 	getCategoryMap as getCategoryMapUtil
 } from '~/lib/formats/tibia';
@@ -38,33 +45,29 @@ const isDescriptionAttr = (key: string) => key === 'description';
 export const useItemList = () => {
 	const {
 		data,
-		pushUndo,
+		runEdit,
+		setDraft,
+		beginEdit,
+		commitEdit,
 		spriteSize,
-		updateThing,
-		captureUndo,
-		openedItemId,
+		applyDrafts,
+		clearNewItem,
 		formatConfig,
 		updateCounter,
-		markAsNewItem,
+		markAsNewItems,
 		setOpenedItemId,
-		ensureServerItem,
-		updateServerItem,
 		selectedCategory,
 		removeOpenedItem,
-		markThingModified,
 		highlightedItemId,
 		hasUnsavedChanges,
-		notifyDataChanged,
-		markUnsavedChanges,
 		setSelectedCategory,
 		notifySpritesLoaded,
 		setHighlightedItemId,
-		getServerItemsForClient,
-		deleteServerItemsForClients,
-		duplicateServerItemsForClient
+		getServerItemsForClient
 	} = useAssetData();
 	const { toast } = useToast();
 	const confirmDialog = useConfirm();
+	const importSheet = useSheetImport();
 	const { openExport, openImport } = useTransfer();
 	const { viewMode, setViewMode } = useListViewMode('get_item_list_view_mode', 'set_item_list_view_mode');
 	const [currentPage, setCurrentPage] = React.useState<number>(1);
@@ -407,52 +410,44 @@ export const useItemList = () => {
 		}
 	}, [highlightedItemId, currentPage]);
 
-	const createNewItem = () => {
+	const firstFreeId = (startAt: number): null | number => {
+		if (!data) return null;
+		const map = getCategoryMapUtil(data, selectedCategory);
+		const [, rangeEnd] = getCategoryRange(formatConfig, selectedCategory);
+		let id = startAt;
+		while (id <= rangeEnd && map.has(id)) id++;
+		return id <= rangeEnd ? id : null;
+	};
+
+	const insertThing = (thing: ThingType) => {
+		if (!data) return;
+		getCategoryMapUtil(data, selectedCategory).set(thing.id, thing);
+		refreshCategoryCount(data, selectedCategory, formatConfig);
+		if (selectedCategory === ThingCategory.ITEM && data.serverItems) {
+			linkNewServerItem(data.serverItems, thing, data.version.value);
+		}
+	};
+
+	const showNewItems = (ids: number[]) => {
 		if (!data) return;
 		const map = getCategoryMapUtil(data, selectedCategory);
 		const [minId, rangeEnd] = getCategoryRange(formatConfig, selectedCategory);
+		const lastId = ids[ids.length - 1];
+		let position = 0;
+		for (const id of map.keys()) if (id >= minId && id <= rangeEnd && id < lastId) position++;
 
-		let newId = minId;
-		while (map.has(newId) && newId <= rangeEnd) {
-			newId++;
-		}
-		if (newId > rangeEnd) return;
+		markAsNewItems(ids.map((id) => ({ id, category: selectedCategory })));
+		pendingNewItemId.current = lastId;
+		setCurrentPage(Math.floor(position / itemsPerPage) + 1);
+	};
 
-		const undoBefore = captureUndo(selectedCategory, [newId]);
-		const newItem = createThingType(newId, selectedCategory, formatConfig);
-		map.set(newId, newItem);
-
-		const baseStart = getCategoryStartId(
-			formatConfig,
-			formatConfig.categories.find((c) => c.id === selectedCategory)?.base ?? selectedCategory
+	const createNewItem = () => {
+		const newId = firstFreeId(getCategoryRange(formatConfig, selectedCategory)[0]);
+		if (!data || newId === null) return;
+		runEdit('Create', { things: [{ id: newId, category: selectedCategory }] }, () =>
+			insertThing(createThingType(newId, selectedCategory, formatConfig))
 		);
-		const prevBaseCount = getCategoryCount(data, selectedCategory);
-		const newCount = Math.max(prevBaseCount, newId - baseStart + 1);
-		setCategoryCount(data, selectedCategory, newCount);
-		pushUndo(undoBefore, captureUndo(selectedCategory, [newId]), 'Create');
-
-		const updatedMaxId = Math.min(rangeEnd, baseStart + newCount - 1);
-		const updatedAllItemIds: number[] = [];
-		if (map) {
-			for (let id = minId; id <= updatedMaxId; id++) {
-				if (map.has(id)) {
-					updatedAllItemIds.push(id);
-				}
-			}
-		}
-
-		const itemIndex = updatedAllItemIds.indexOf(newId);
-		const targetPage = Math.floor(itemIndex / itemsPerPage) + 1;
-
-		markAsNewItem(newId, selectedCategory);
-		markUnsavedChanges(newId, selectedCategory, true);
-		markThingModified(newId, selectedCategory, null);
-		if (selectedCategory === ThingCategory.ITEM) ensureServerItem(newId);
-
-		pendingNewItemId.current = newId;
-		notifyDataChanged();
-		setCurrentPage(targetPage);
-		return newId;
+		showNewItems([newId]);
 	};
 
 	const editItem = (id: number) => {
@@ -496,76 +491,29 @@ export const useItemList = () => {
 		if (!data) return;
 		const map = getCategoryMapUtil(data, selectedCategory);
 		const idList = Array.isArray(ids) ? ids : [ids];
-		const [minId, rangeEnd] = getCategoryRange(formatConfig, selectedCategory);
-		const baseStart = getCategoryStartId(
-			formatConfig,
-			formatConfig.categories.find((c) => c.id === selectedCategory)?.base ?? selectedCategory
-		);
-		const prevCount = getCategoryCount(data, selectedCategory);
-
-		let lastNewId: null | number = null;
+		const [minId] = getCategoryRange(formatConfig, selectedCategory);
+		const before = beginEdit();
 		const newIds: number[] = [];
 
 		for (const sourceId of idList) {
 			const source = itemArg && idList.length === 1 ? itemArg : map.get(sourceId);
-			if (!source) continue;
+			const newId = firstFreeId(Math.max(sourceId + 1, minId));
+			if (!source || newId === null) continue;
 
-			let newId = Math.max(sourceId + 1, minId);
-			while ((map.has(newId) || newIds.includes(newId)) && newId <= rangeEnd) {
-				newId++;
+			if (selectedCategory === ThingCategory.ITEM && data.serverItems) {
+				duplicateServerItemsForClient(data.serverItems, sourceId, newId);
 			}
-			if (newId > rangeEnd) continue;
-
-			const duplicate: ThingType = {
-				...source,
-				id: newId,
-				spriteIndex: [...source.spriteIndex],
-				frameDurations: source.frameDurations?.map((d) => ({ ...d })),
-				frameGroupsData: source.frameGroupsData?.map((g) => ({
-					...g,
-					spriteIndex: [...g.spriteIndex],
-					frameDurations: g.frameDurations?.map((d) => ({ ...d }))
-				}))
-			};
-
-			map.set(newId, duplicate);
-			markAsNewItem(newId, selectedCategory);
-			markUnsavedChanges(newId, selectedCategory, true);
-			markThingModified(newId, selectedCategory, null);
-			if (selectedCategory === ThingCategory.ITEM && !duplicateServerItemsForClient(sourceId, newId)) {
-				ensureServerItem(newId);
-			}
+			insertThing({ ...structuredClone(source), id: newId });
 			newIds.push(newId);
-			lastNewId = newId;
 		}
 
-		if (lastNewId === null) return;
-
-		const updatedCount = Math.max(getCategoryCount(data, selectedCategory), lastNewId - baseStart + 1);
-		setCategoryCount(data, selectedCategory, updatedCount);
-		pushUndo(
-			{ count: prevCount, category: selectedCategory, entries: newIds.map((id) => ({ id, thing: null })) },
-			captureUndo(selectedCategory, newIds),
-			'Duplicate'
-		);
-
-		const updatedMaxId = Math.min(rangeEnd, baseStart + updatedCount - 1);
-		const updatedAllItemIds: number[] = [];
-		for (let scanId = minId; scanId <= updatedMaxId; scanId++) {
-			if (map.has(scanId)) updatedAllItemIds.push(scanId);
-		}
-
-		const itemIndex = updatedAllItemIds.indexOf(lastNewId);
-		const targetPage = Math.floor(itemIndex / itemsPerPage) + 1;
-
-		pendingNewItemId.current = lastNewId;
-		notifyDataChanged();
-		setCurrentPage(targetPage);
+		if (newIds.length === 0) return;
+		commitEdit('Duplicate', before, { things: newIds.map((id) => ({ id, category: selectedCategory })) });
+		showNewItems(newIds);
 	};
 
 	const copyProperties = (item: ThingType) => {
-		// eslint-disable-next-line @typescript-eslint/no-unused-vars
-		const { id: _, category: ___, spriteIndex: __, frameGroupsData: ____, ...properties } = item;
+		const properties = withoutTexture(item);
 		let server: undefined | Partial<ServerItem>;
 		if (selectedCategory === ThingCategory.ITEM) {
 			const [source] = getServerItemsForClient(item.id);
@@ -590,24 +538,15 @@ export const useItemList = () => {
 	const pasteProperties = (ids: number | number[]) => {
 		if (!copiedProperties) return;
 		const idList = Array.isArray(ids) ? ids : [ids];
-		let serverTargets = 0;
-		for (const id of idList) {
-			updateThing(id, selectedCategory, copiedProperties.properties);
-			markUnsavedChanges(id, selectedCategory, true);
-			if (copiedProperties.server && selectedCategory === ThingCategory.ITEM) {
-				const targets = getServerItemsForClient(id);
-				for (const target of targets) {
-					const patch: Partial<ServerItem> = { ...copiedProperties.server };
-					if (copiedProperties.server.xmlAttributes) {
-						patch.xmlAttributes = copiedProperties.server.xmlAttributes.map((a) => ({ ...a }));
-					}
-					updateServerItem(target.serverId, patch);
-					serverTargets++;
-				}
-			}
-		}
-		notifyDataChanged();
-		const suffix = serverTargets > 0 ? ` (+${serverTargets} server)` : '';
+		const { server, properties } = copiedProperties;
+		const targets = server && selectedCategory === ThingCategory.ITEM ? idList.flatMap(getServerItemsForClient) : [];
+
+		runEdit('Paste properties', { things: idList.map((id) => ({ id, category: selectedCategory })) }, () => {
+			const map = getCategoryMapUtil(data!, selectedCategory);
+			for (const id of idList) if (map.has(id)) map.set(id, { ...map.get(id)!, ...structuredClone(properties) });
+			for (const target of targets) Object.assign(target, structuredClone(server));
+		});
+		const suffix = targets.length > 0 ? ` (+${targets.length} server)` : '';
 		toast({
 			description: idList.length > 1 ? `Properties pasted to ${idList.length} items${suffix}` : `Properties pasted${suffix}`
 		});
@@ -615,14 +554,11 @@ export const useItemList = () => {
 
 	const saveItemChanges = (ids: number | number[]) => {
 		const idList = Array.isArray(ids) ? ids : [ids];
-		let saved = 0;
-		for (const id of idList) {
-			if (hasUnsavedChanges(id, selectedCategory)) {
-				markUnsavedChanges(id, selectedCategory, false);
-				saved++;
-			}
-		}
-		if (saved === 0) return;
+		const unsaved = idList.filter((id) => hasUnsavedChanges(id, selectedCategory));
+		if (unsaved.length === 0) return;
+		applyDrafts(unsaved.map((id) => ({ id, category: selectedCategory })));
+		for (const id of unsaved) clearNewItem(id, selectedCategory);
+		const saved = unsaved.length;
 		toast({ description: saved > 1 ? `Saved ${saved} items` : 'Changes saved' });
 	};
 
@@ -666,12 +602,9 @@ export const useItemList = () => {
 		const mode = await confirmSpriteReplace(item, data, confirmDialog, { confirmWhenUnshared: true });
 		if (!mode) return;
 
-		const before = structuredClone(item) as ThingType;
-		const result = await importObjectSheet(item, data, image, { isNew: mode.allocateNewSprites });
+		const result = await importSheet(item, image, mode.allocateNewSprites);
 		if (result.success) {
-			markThingModified(item.id, selectedCategory, before);
-			notifySpritesLoaded();
-			notifyDataChanged(result.spriteIds ?? []);
+			clearNewItem(item.id, selectedCategory);
 		} else if (result.error) {
 			toast({ variant: 'destructive', description: `Import rejected: ${result.error}` });
 		}
@@ -702,15 +635,15 @@ export const useItemList = () => {
 		const image = paths.find((p) => /\.(png|bmp|jpe?g)$/i.test(p));
 		if (!image) return;
 
-		const newId = createNewItem();
-		const item = getThing(newId, selectedCategory);
-		if (!item) return;
-
+		const newId = firstFreeId(getCategoryRange(formatConfig, selectedCategory)[0]);
+		if (newId === null) return;
+		const item = createThingType(newId, selectedCategory, formatConfig);
+		const before = beginEdit({ things: [{ id: newId, category: selectedCategory }] });
 		const result = await importObjectSheet(item, data, image, { isNew: true });
-		if (result.success) {
-			markThingModified(newId, selectedCategory, null);
-			notifySpritesLoaded();
-			notifyDataChanged(result.spriteIds ?? []);
+		if (result.success && result.updatedThing) {
+			insertThing(storedForm(result.updatedThing));
+			commitEdit('Import image', before, { spriteIds: result.spriteIds });
+			showNewItems([newId]);
 		} else if (result.error) {
 			toast({ variant: 'destructive', description: `Import rejected: ${result.error}` });
 		}
@@ -726,38 +659,29 @@ export const useItemList = () => {
 		if (toRemove.length === 0) return;
 
 		const [minId, rangeEnd] = getCategoryRange(formatConfig, selectedCategory);
-		const baseStart = getCategoryStartId(
-			formatConfig,
-			formatConfig.categories.find((c) => c.id === selectedCategory)?.base ?? selectedCategory
-		);
 		const firstRemoved = toRemove[0];
 		const firstIndex = allItemIds.indexOf(firstRemoved);
 
 		let maxId = minId - 1;
 		for (const id of map.keys()) if (id >= minId && id <= rangeEnd && id > maxId) maxId = id;
 
-		const undoBefore = captureUndo(selectedCategory, toRemove);
-
-		for (const id of [...toRemove].sort((a, b) => b - a)) {
-			if (id === maxId && id !== minId) {
-				map.delete(id);
-				let next = id - 1;
-				while (next >= minId && !map.has(next)) next--;
-				maxId = next;
-			} else {
-				map.set(id, createThingType(id, selectedCategory, formatConfig));
+		runEdit('Remove', { things: toRemove.map((id) => ({ id, category: selectedCategory })) }, () => {
+			for (const id of [...toRemove].sort((a, b) => b - a)) {
+				if (id === maxId && id !== minId) {
+					map.delete(id);
+					while (maxId >= minId && !map.has(maxId)) maxId--;
+				} else {
+					map.set(id, createThingType(id, selectedCategory, formatConfig));
+				}
 			}
+			refreshCategoryCount(data, selectedCategory, formatConfig);
+			if (selectedCategory === ThingCategory.ITEM && data.serverItems) removeServerItemsForClients(data.serverItems, toRemove);
+		});
+		for (const id of toRemove) {
+			setDraft(id, selectedCategory, null);
+			clearNewItem(id, selectedCategory);
 			removeOpenedItem(id, selectedCategory);
-			if (openedItemId === id) setOpenedItemId(null);
 		}
-
-		let highestBaseId = baseStart - 1;
-		for (const id of map.keys()) if (id > highestBaseId) highestBaseId = id;
-		setCategoryCount(data, selectedCategory, Math.max(0, highestBaseId - baseStart + 1));
-		for (const entry of undoBefore.entries) markThingModified(entry.id, selectedCategory, entry.thing);
-		pushUndo(undoBefore, captureUndo(selectedCategory, toRemove), 'Remove');
-
-		if (selectedCategory === ThingCategory.ITEM) deleteServerItemsForClients(toRemove);
 
 		setHighlightedItemId(null);
 		setSelectedItemIds(new Set());
@@ -778,8 +702,6 @@ export const useItemList = () => {
 				setCurrentPage(targetPage);
 			}
 		}
-
-		notifyDataChanged();
 	};
 
 	const canFindSimilar = (item: ThingType) => !!item.spriteIndex?.some((sid) => isValidSpriteId(sid));

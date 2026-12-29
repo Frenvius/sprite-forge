@@ -3,6 +3,8 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::dat_writer::decode_legacy_string;
+
 const BUFFER_SIZE: usize = 1 << 20;
 
 pub fn replace_file(path: &str, write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<(), String>) -> Result<(), String> {
@@ -21,6 +23,34 @@ pub fn replace_file(path: &str, write: impl FnOnce(&mut BufWriter<&mut File>) ->
         temp.as_file().set_permissions(metadata.permissions()).map_err(write_error)?;
     }
     temp.persist(&target).map(|_| ()).map_err(|e| format!("Failed to replace {}: {}", path, e.error))
+}
+
+pub fn read_text(path: &str) -> Result<String, String> {
+    fs::read(path).map(|bytes| decode_legacy_string(&bytes)).map_err(|e| format!("Failed to read file {}: {}", path, e))
+}
+
+fn latin1_with_entities(content: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(content.len());
+    for c in content.chars() {
+        match u8::try_from(c) {
+            Ok(byte) => bytes.push(byte),
+            Err(_) => bytes.extend_from_slice(format!("&#{};", u32::from(c)).as_bytes()),
+        }
+    }
+    bytes
+}
+
+fn declares_latin1(content: &str) -> bool {
+    let declaration = content.split_once("?>").map_or("", |(head, _)| head).to_ascii_lowercase();
+    declaration.contains("iso-8859-1") || declaration.contains("windows-1252")
+}
+
+pub fn write_text_keeping_encoding(path: &str, content: &str) -> Result<(), String> {
+    let is_latin1 = fs::read(path).is_ok_and(|bytes| {
+        std::str::from_utf8(&bytes).is_err() || (bytes.is_ascii() && declares_latin1(content))
+    });
+    let bytes = if is_latin1 { latin1_with_entities(content) } else { content.as_bytes().to_vec() };
+    replace_file(path, |file| file.write_all(&bytes).map_err(|e| format!("Failed to write file {}: {}", path, e)))
 }
 
 fn backup_time(backup_name: &str, file_name: &str) -> Option<u128> {
@@ -84,6 +114,25 @@ mod tests {
 
         replace_file(&path, |file| file.write_all(b"new").map_err(|e| e.to_string())).unwrap();
         assert_eq!((fs::read(&path).unwrap(), names(dir.path()).len()), (b"new".to_vec(), 1));
+    }
+
+    #[test]
+    fn text_keeps_the_encoding_of_the_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.xml").to_string_lossy().to_string();
+        fs::write(&path, b"jalape\xF1o").unwrap();
+        assert_eq!(read_text(&path).unwrap(), "jalape\u{F1}o");
+
+        write_text_keeping_encoding(&path, "\u{F1} \u{4E2D}").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"\xF1 &#20013;");
+
+        fs::write(&path, "\u{F1}").unwrap();
+        write_text_keeping_encoding(&path, "\u{F1} \u{4E2D}").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), "\u{F1} \u{4E2D}".as_bytes());
+
+        fs::write(&path, "<?xml encoding=\"ISO-8859-1\"?>").unwrap();
+        write_text_keeping_encoding(&path, "<?xml encoding=\"ISO-8859-1\"?>\u{F1}").unwrap();
+        assert!(fs::read(&path).unwrap().ends_with(b"\xF1"));
     }
 
     #[test]

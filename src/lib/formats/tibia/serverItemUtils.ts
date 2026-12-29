@@ -1,4 +1,13 @@
+import type { ThingType } from './types';
 import type { XmlAttr, ServerItem, ServerItemData } from './otb';
+
+import { createServerItem, SERVER_ITEM_TYPE, createServerItemFromThing } from './otb';
+
+const highestServerId = (serverItems: ServerItemData): number => {
+	let highest = 0;
+	for (const id of serverItems.items.keys()) if (id > highest) highest = id;
+	return highest;
+};
 
 function cloneXmlAttr(attr: XmlAttr): XmlAttr {
 	const clone: XmlAttr = { ...attr };
@@ -30,10 +39,7 @@ export function duplicateServerItemsForClient(
 	const sourceServerIds = serverItems.byClientId.get(sourceClientId) ?? [];
 	if (sourceServerIds.length === 0) return [];
 
-	let maxServerId = 0;
-	for (const id of serverItems.items.keys()) {
-		if (id > maxServerId) maxServerId = id;
-	}
+	let maxServerId = highestServerId(serverItems);
 
 	const newServerIds: number[] = [];
 	for (const sourceServerId of sourceServerIds) {
@@ -50,4 +56,23 @@ export function duplicateServerItemsForClient(
 	}
 
 	return newServerIds;
+}
+
+export function linkNewServerItem(serverItems: ServerItemData, thing: ThingType, clientVersion: number): void {
+	if (serverItems.byClientId.get(thing.id)?.length) return;
+	const created = createServerItemFromThing(thing, highestServerId(serverItems) + 1, clientVersion);
+	serverItems.items.set(created.serverId, created);
+	serverItems.byClientId.set(thing.id, [created.serverId]);
+}
+
+export function removeServerItemsForClients(serverItems: ServerItemData, clientIds: number[]): void {
+	const toRemove = new Set(clientIds.flatMap((clientId) => serverItems.byClientId.get(clientId) ?? []));
+	for (const clientId of clientIds) serverItems.byClientId.delete(clientId);
+
+	for (let last = highestServerId(serverItems); toRemove.delete(last); last = highestServerId(serverItems)) {
+		serverItems.items.delete(last);
+	}
+	for (const serverId of toRemove) {
+		serverItems.items.set(serverId, { ...createServerItem(serverId, 0), type: SERVER_ITEM_TYPE.Deprecated });
+	}
 }

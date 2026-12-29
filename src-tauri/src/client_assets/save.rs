@@ -303,7 +303,7 @@ mod tests {
     use crate::dat_reader::empty_thing;
     use crate::dat_writer::{FrameDuration, FrameGroup};
     use crate::spr_manager::{compress_to_rle, SprFileReader};
-    use crate::spr_writer::write_spr_file;
+    use crate::spr_writer::{write_spr_file, SprFormat};
 
     fn tile(id: u32, color: u8) -> SpriteWrite {
         let mut pixels = vec![0u8; 4096];
@@ -367,7 +367,7 @@ mod tests {
     fn created_project() -> Project {
         let project = Project { root: tempfile::tempdir().unwrap() };
         let spr = project.root.path().join("classic.spr").to_string_lossy().to_string();
-        write_spr_file(&spr, 0, true, (1..=5).map(|id| tile(id, id as u8 * 10)).collect()).unwrap();
+        write_spr_file(&spr, SprFormat { signature: 0, extended: true, skip_colorkey: true }, (1..=5).map(|id| tile(id, id as u8 * 10)).collect()).unwrap();
 
         let mut coin = item(3031, (1, 1), &[1]);
         coin.stackable = true;

@@ -49,8 +49,8 @@ export const NewAssetDialog = ({ open, onConfirm, onOpenChange }: Props) => {
 		setImprovedAnimations(DEFAULT_VERSION.supportsFrameDurations);
 	}, [open, formats]);
 
-	const handleVersionChange = (value: string) => {
-		const v = CLIENT_VERSIONS.find((cv) => String(cv.value) === value);
+	const handleVersionChange = (label: string) => {
+		const v = CLIENT_VERSIONS.find((cv) => cv.label === label);
 		if (!v) return;
 		setVersion(v);
 		if (!v.supportsExtended) setExtended(false);
@@ -95,13 +95,13 @@ export const NewAssetDialog = ({ open, onConfirm, onOpenChange }: Props) => {
 					{isTibia && (
 						<div className="space-y-1.5">
 							<Label className="text-xs">Version</Label>
-							<Select value={String(version.value)} onValueChange={handleVersionChange}>
+							<Select value={version.label} onValueChange={handleVersionChange}>
 								<SelectTrigger className="h-8 text-xs">
 									<SelectValue />
 								</SelectTrigger>
 								<SelectContent className="max-h-72">
 									{CLIENT_VERSIONS.map((cv) => (
-										<SelectItem key={cv.value} value={String(cv.value)}>
+										<SelectItem key={cv.label} value={cv.label}>
 											{cv.label}
 										</SelectItem>
 									))}

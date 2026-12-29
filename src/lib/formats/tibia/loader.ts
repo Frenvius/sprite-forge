@@ -565,6 +565,10 @@ export function parseImportResponse(buffer: Uint8Array, transparency: boolean): 
 
 const DEFAULT_WINDOW_SIZE = 100;
 
+const cacheMissingSprites = (spriteCache: Map<number, Sprite>, sprites: Sprite[]): void => {
+	for (const sprite of sprites) if (!spriteCache.has(sprite.id)) spriteCache.set(sprite.id, sprite);
+};
+
 export async function loadSpriteWindow(
 	sprPath: string,
 	spriteId: number,
@@ -600,9 +604,7 @@ export async function loadSpriteWindow(
 
 		const batchedSprites = parseRgbaSprites(response, transparency);
 
-		for (const sprite of batchedSprites) {
-			spriteCache.set(sprite.id, sprite);
-		}
+		cacheMissingSprites(spriteCache, batchedSprites);
 	} catch (err) {
 		log.error(`Failed to load sprite window ${startId}-${endId}`, err);
 	}
@@ -638,9 +640,7 @@ export async function preloadSprites(
 
 			const batchedSprites = parseRgbaSprites(response, transparency);
 
-			for (const sprite of batchedSprites) {
-				spriteCache.set(sprite.id, sprite);
-			}
+			cacheMissingSprites(spriteCache, batchedSprites);
 
 			if (onProgress) {
 				onProgress(Math.min((i + 1) * BATCH_SIZE, count), count);
@@ -674,9 +674,7 @@ export async function loadSpriteIds(
 
 		const batchedSprites = parseRgbaSprites(response, transparency);
 
-		for (const sprite of batchedSprites) {
-			spriteCache.set(sprite.id, sprite);
-		}
+		cacheMissingSprites(spriteCache, batchedSprites);
 	} catch (err) {
 		log.error(`Failed to load sprite list of ${uniqueIds.length} items`, err);
 	}
@@ -707,9 +705,7 @@ export async function loadSpriteIdsLz4(
 
 		const batchedSprites = parseRgbaSprites(decompressed, transparency);
 
-		for (const sprite of batchedSprites) {
-			spriteCache.set(sprite.id, sprite);
-		}
+		cacheMissingSprites(spriteCache, batchedSprites);
 	} catch (err) {
 		log.error(`Failed to load sprite list (LZ4) of ${uniqueIds.length} items`, err);
 		await loadSpriteIds(sprPath, spriteIds, transparency, spriteCache);

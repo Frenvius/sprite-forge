@@ -4,13 +4,15 @@ import type { SceneTile } from '~/usecase/util/spriteLayoutUtils';
 import React from 'react';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 
+import { useToast } from '~/usecase/hooks/useToast';
 import { blendOutfit } from '~/lib/formats/tibia/outfit';
 import { useConfirm } from '~/usecase/context/ConfirmContext';
+import { useSheetImport } from '~/usecase/hooks/useSheetImport';
 import { useDragDrop } from '~/usecase/context/DragDropContext';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
 import { computeSpriteLayout } from '~/usecase/util/spriteLayoutUtils';
 import { confirmSpriteReplace } from '~/usecase/util/spriteImportUtils';
-import { getSpriteIndex, isValidSpriteId, importObjectSheet, getCategoryRenderConfig } from '~/lib/formats/tibia';
+import { getSpriteIndex, isValidSpriteId, getCategoryRenderConfig } from '~/lib/formats/tibia';
 
 interface Slot {
 	x: number;
@@ -101,20 +103,13 @@ export const useSpriteCanvas = (props: SpriteCanvasProps) => {
 
 	const canvasRef = React.useRef<HTMLCanvasElement>(null);
 	const containerRef = React.useRef<HTMLDivElement>(null);
-	const {
-		data,
-		getSprite,
-		spriteSize,
-		formatConfig,
-		spriteLoadVersion,
-		notifyDataChanged,
-		markThingModified,
-		notifySpriteImport,
-		notifySpritesLoaded
-	} = useAssetData();
+	const { data, getSprite, spriteSize, formatConfig, spriteLoadVersion, notifySpriteImport, notifySpritesLoaded } =
+		useAssetData();
 	const resolveSprite = getSpriteOverride ?? getSprite;
 	const { dragType, isDragging, draggedItem } = useDragDrop();
 	const confirmDialog = useConfirm();
+	const importSheet = useSheetImport();
+	const { toast } = useToast();
 	const [isLoading, setIsLoading] = React.useState(false);
 	const [isPanning, setIsPanning] = React.useState(false);
 	const [panStart, setPanStart] = React.useState({ x: 0, y: 0 });
@@ -757,17 +752,11 @@ export const useSpriteCanvas = (props: SpriteCanvasProps) => {
 					const mode = await confirmSpriteReplace(thing, data, confirmDialog);
 					if (!mode) return;
 
-					const before = structuredClone(thing) as ThingType;
-					const result = await importObjectSheet(thing, data, imagePath, { isNew: mode.allocateNewSprites });
-					if (result.success && result.updatedThing) {
-						markThingModified(thing.id, thing.category, before);
-						notifySpritesLoaded();
-						if (notifyDataChanged && result.spriteIds) {
-							notifyDataChanged(result.spriteIds);
-						}
+					const result = await importSheet(thing, imagePath, mode.allocateNewSprites);
+					if (result.success) {
 						notifySpriteImport();
 					} else if (result.error) {
-						console.error('Sheet import rejected:', result.error);
+						toast({ variant: 'destructive', description: `Import rejected: ${result.error}` });
 					}
 				}
 			})
@@ -780,7 +769,7 @@ export const useSpriteCanvas = (props: SpriteCanvasProps) => {
 			cancelled = true;
 			unlisten?.();
 		};
-	}, [thing, data, allowFileDrop, confirmDialog, markThingModified, notifySpritesLoaded, notifyDataChanged, notifySpriteImport]);
+	}, [data, thing, toast, importSheet, allowFileDrop, confirmDialog, notifySpriteImport]);
 
 	const transformStyle = React.useMemo(() => {
 		const baseStyle = {

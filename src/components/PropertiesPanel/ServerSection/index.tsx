@@ -14,7 +14,7 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 		data,
 		updateCounter,
 		autoSyncServer,
-		ensureServerItem,
+		createServerItem,
 		updateServerItem,
 		setServerProfile,
 		setAutoSyncServer,
@@ -41,7 +41,7 @@ export const ServerSection = ({ clientId }: ServerSectionProps) => {
 				</button>
 				<div className="flex items-center gap-3">
 					{serverItems.length === 0 && (
-						<Button size="sm" variant="outline" className="h-6 px-2 text-[11px] gap-1" onClick={() => ensureServerItem(clientId)}>
+						<Button size="sm" variant="outline" className="h-6 px-2 text-[11px] gap-1" onClick={() => createServerItem(clientId)}>
 							<Plus className="h-3 w-3" />
 							Create
 						</Button>

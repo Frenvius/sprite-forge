@@ -12,6 +12,7 @@ import { getCategoryRenderConfig } from '~/lib/formats/tibia';
 import { SpriteCanvas } from '~/components/commons/SpriteCanvas';
 import { useAnimation } from '~/usecase/context/AnimationContext';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
+import { viewGroup, updateDraft, draftUpdates } from '~/usecase/util/thingDraft';
 import { AnimationMode, getDefaultDuration } from '~/lib/formats/tibia/animation';
 
 interface TimelinePanelProps {
@@ -31,7 +32,7 @@ const durationsOf = (thing: ThingType, defaultMs: number): FrameDuration[] => {
 };
 
 export const TimelinePanel = ({ dragHandle }: TimelinePanelProps) => {
-	const { data, getThing, updateThing, openedItemId, formatConfig, openedItemCategory, markUnsavedChanges } = useAssetData();
+	const { data, getThing, updateThing, openedItemId, formatConfig, updateCounter, openedItemCategory } = useAssetData();
 	const handleProps = dragHandle ? { ref: dragHandle.ref, ...dragHandle.attributes, ...dragHandle.listeners } : {};
 
 	const item = openedItemId && openedItemCategory ? getThing(openedItemId, openedItemCategory) : null;
@@ -46,16 +47,12 @@ export const TimelinePanel = ({ dragHandle }: TimelinePanelProps) => {
 		[item, formatConfig]
 	);
 
-	const displayThing = React.useMemo(() => {
-		if (!item) return null;
-		if (renderConfig?.frameGroups && item.frameGroupsData && item.frameGroupsData.length > 1) {
-			const walking = item.frameGroupsData[1];
-			if (walking && walking.frames > 1) return { ...item, ...walking };
-		}
-		const idle = item.frameGroupsData?.[0];
-		if (idle && idle.frames > 1) return { ...item, ...idle };
-		return item;
+	const groupIndex = React.useMemo(() => {
+		const groups = item?.frameGroupsData ?? [];
+		return renderConfig?.frameGroups && groups.length > 1 && groups[1].frames > 1 ? 1 : 0;
 	}, [item, renderConfig]);
+
+	const displayThing = React.useMemo(() => (item ? viewGroup(item, groupIndex) : null), [item, groupIndex, updateCounter]);
 
 	const frames = displayThing?.frames ?? 0;
 	const durations = React.useMemo(() => (displayThing ? durationsOf(displayThing, defaultMs) : []), [displayThing, defaultMs]);
@@ -77,8 +74,10 @@ export const TimelinePanel = ({ dragHandle }: TimelinePanelProps) => {
 
 	const write = (updates: Partial<ThingType>) => {
 		if (!openedItemId || !openedItemCategory) return;
-		updateThing(openedItemId, openedItemCategory, updates);
-		markUnsavedChanges(openedItemId, openedItemCategory, true);
+		if (!item || !displayThing) return;
+		const draft = updateDraft(displayThing, groupIndex, updates);
+		const mergeKey = `timeline-${openedItemCategory}-${openedItemId}-${Object.keys(updates).join()}`;
+		updateThing(openedItemId, openedItemCategory, draftUpdates({ draft, base: item }), { mergeKey, label: 'Timeline' });
 	};
 
 	const setDuration = (idx: number, minimum: number, maximum: number) => {
@@ -296,8 +295,8 @@ export const TimelinePanel = ({ dragHandle }: TimelinePanelProps) => {
 									min={0}
 									max={65535}
 									type="number"
-									value={item.loopCount}
 									className="h-6 w-16 text-xs"
+									value={displayThing!.loopCount}
 									onChange={(e) => write({ loopCount: clamp(parseInt(e.target.value) || 0, 0, 65535) })}
 								/>
 							</label>
@@ -306,9 +305,9 @@ export const TimelinePanel = ({ dragHandle }: TimelinePanelProps) => {
 								<Input
 									min={-1}
 									type="number"
-									value={item.startFrame}
 									className="h-6 w-16 text-xs"
 									max={Math.max(0, frames - 1)}
+									value={displayThing!.startFrame}
 									onChange={(e) => write({ startFrame: clamp(parseInt(e.target.value) || 0, -1, Math.max(0, frames - 1)) })}
 								/>
 							</label>
@@ -317,7 +316,7 @@ export const TimelinePanel = ({ dragHandle }: TimelinePanelProps) => {
 								Sync
 								<Switch
 									className="scale-75"
-									checked={item.animationMode === AnimationMode.SYNCHRONOUS}
+									checked={displayThing!.animationMode === AnimationMode.SYNCHRONOUS}
 									onCheckedChange={(v) => write({ animationMode: v ? AnimationMode.SYNCHRONOUS : AnimationMode.ASYNCHRONOUS })}
 								/>
 							</label>

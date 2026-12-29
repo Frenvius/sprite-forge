@@ -1,25 +1,30 @@
+import type { ThingDraft } from '~/usecase/util/thingDraft';
+import type { ModifiedThings } from '~/usecase/hooks/useChangeTracking';
+import type { ThingRef, EditScope, EditSnapshot } from '~/usecase/util/editHistory';
 import type { Sprite, AssetData, ThingType, ServerItem, FormatConfig, ServerItemData } from '~/lib/formats/tibia';
 
 import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
+import { thingKey } from '~/usecase/util/editHistory';
 import { useConfirm } from '~/usecase/context/ConfirmContext';
+import { useSearchSync } from '~/usecase/hooks/useSearchSync';
+import { useThingDrafts } from '~/usecase/hooks/useThingDrafts';
+import { useEditHistory } from '~/usecase/hooks/useEditHistory';
+import { useChangeTracking } from '~/usecase/hooks/useChangeTracking';
+import { rebaseDraft, draftUpdates } from '~/usecase/util/thingDraft';
 import { getFormat, formatByConfigName } from '~/lib/formats/registry';
-import { duplicateServerItemsForClient as duplicateServerItemsForClientData } from '~/lib/formats/tibia/serverItemUtils';
+import { linkNewServerItem } from '~/lib/formats/tibia/serverItemUtils';
+import { isDialogOpen, isEditableTarget } from '~/usecase/util/keyboardTarget';
 import {
 	SpriteReader,
 	ThingCategory,
 	getCategoryMap,
 	thingHasSprites,
-	createThingType,
-	createServerItem,
-	getCategoryCount,
-	setCategoryCount,
-	SERVER_ITEM_TYPE,
+	decompressPixels,
 	saveCachedProfile,
 	syncFromThingType,
-	TIBIA_FORMAT_CONFIG,
-	createServerItemFromThing
+	TIBIA_FORMAT_CONFIG
 } from '~/lib/formats/tibia';
 
 const closeReplacedSpr = async (previous: null | AssetData, next: AssetData): Promise<void> => {
@@ -31,16 +36,9 @@ const closeReplacedSpr = async (previous: null | AssetData, next: AssetData): Pr
 	}
 };
 
-interface ItemSnapshot {
-	count: number;
-	category: ThingCategory;
-	entries: Array<{ id: number; thing: null | ThingType }>;
-}
-
-interface UndoEntry {
-	label: string;
-	after: ItemSnapshot;
-	before: ItemSnapshot;
+interface EditOptions {
+	label?: string;
+	mergeKey?: string;
 }
 
 interface AssetDataContextType {
@@ -53,15 +51,16 @@ interface AssetDataContextType {
 	updateCounter: number;
 	data: null | AssetData;
 	autoSyncServer: boolean;
+	hasPendingDraft: boolean;
 	openedItems: ThingType[];
 	markDatDirty: () => void;
-	hasPendingDraft: boolean;
 	spriteLoadVersion: number;
 	undo: () => null | string;
 	redo: () => null | string;
 	formatConfig: FormatConfig;
 	openedItemId: null | number;
 	spriteImportVersion: number;
+	notifyDataChanged: () => void;
 	openedSpriteId: null | number;
 	notifySpriteImport: () => void;
 	selectedCategory: ThingCategory;
@@ -71,18 +70,20 @@ interface AssetDataContextType {
 	spriteReader: null | SpriteReader;
 	clearModifiedTracking: () => void;
 	highlightedSpriteId: null | number;
+	modifiedSinceCompile: ModifiedThings;
 	modifiedSprites: Map<number, Sprite>;
 	setError: (error: null | string) => void;
 	getSprite: (id: number) => null | Sprite;
 	openedItemCategory: null | ThingCategory;
+	applyDrafts: (refs?: ThingRef[]) => number;
+	markAsNewItems: (refs: ThingRef[]) => void;
 	setAutoSyncServer: (value: boolean) => void;
+	createServerItem: (clientId: number) => void;
 	setServerProfile: (profileId: string) => void;
-	setHasPendingDraft: (pending: boolean) => void;
+	beginEdit: (scope?: EditScope) => EditSnapshot;
 	setOpenedSpriteId: (id: null | number) => void;
 	setFormatConfig: (config: FormatConfig) => void;
-	ensureServerItem: (clientId: number) => boolean;
 	reloadServerAttributes: () => { synced: number };
-	notifyDataChanged: (spriteIds?: number[]) => void;
 	setHighlightedItemId: (id: null | number) => void;
 	setHighlightedSpriteId: (id: null | number) => void;
 	createMissingServerItems: () => { created: number };
@@ -90,28 +91,24 @@ interface AssetDataContextType {
 	getServerItem: (serverId: number) => null | ServerItem;
 	setSelectedCategory: (category: ThingCategory) => void;
 	attachServerItems: (serverItems: ServerItemData) => void;
-	deleteServerItemsForClients: (clientIds: number[]) => void;
 	getServerItemsForClient: (clientId: number) => ServerItem[];
 	isNewItem: (id: number, category: ThingCategory) => boolean;
 	clearNewItem: (id: number, category: ThingCategory) => void;
-	markAsNewItem: (id: number, category: ThingCategory) => void;
 	removeOpenedItem: (id: number, category: ThingCategory) => void;
 	getThing: (id: number, category: ThingCategory) => null | ThingType;
 	hasUnsavedChanges: (id: number, category: ThingCategory) => boolean;
-	captureUndo: (category: ThingCategory, ids: number[]) => ItemSnapshot;
+	getDraft: (id: number, category: ThingCategory) => null | ThingDraft;
 	setOpenedItemId: (id: null | number, category?: ThingCategory) => void;
 	compileFiles: () => Promise<null | { synced: number; created: number }>;
 	loadingProgress: null | { stage: string; total: number; current: number };
 	updateServerItem: (serverId: number, updates: Partial<ServerItem>) => void;
-	pushUndo: (before: ItemSnapshot, after: ItemSnapshot, label: string) => void;
 	setSelectedCategoryAndItem: (category: ThingCategory, itemId: number) => void;
+	setDraft: (id: number, category: ThingCategory, draft: null | ThingDraft) => void;
 	setData: (data: AssetData, reader: SpriteReader, skipBackendSync?: boolean) => void;
-	markUnsavedChanges: (id: number, category: ThingCategory, hasChanges: boolean) => void;
-	updateThing: (id: number, category: ThingCategory, updates: Partial<ThingType>) => void;
-	duplicateServerItemsForClient: (sourceClientId: number, targetClientId: number) => boolean;
-	markThingModified: (id: number, category: ThingCategory, before?: null | ThingType) => void;
-	modifiedSinceCompile: Map<string, { id: number; data: ThingType; category: ThingCategory }>;
+	runEdit: (label: string, scope: EditScope, mutate: () => void, mergeKey?: string) => void;
+	commitEdit: (label: string, before: EditSnapshot, created?: EditScope, mergeKey?: string) => void;
 	setLoading: (loading: boolean, progress?: { stage: string; total: number; current: number }) => void;
+	updateThing: (id: number, category: ThingCategory, updates: Partial<ThingType>, options?: EditOptions) => void;
 	restoreCommit: (
 		hash: string
 	) => Promise<{ itemsSkipped: number; itemsRestored: number; spritesSkipped: number; spritesRestored: number }>;
@@ -149,7 +146,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 	const initialState = loadOpenedItemsState();
 	const [openedItemId, setOpenedItemIdState] = React.useState<null | number>(initialState.openedId);
 	const [openedItemCategory, setOpenedItemCategoryState] = React.useState<null | ThingCategory>(initialState.openedCategory);
-	const [openedItems, setOpenedItems] = React.useState<ThingType[]>([]);
+	const [openedRefs, setOpenedRefs] = React.useState<ThingRef[]>([]);
 	const [highlightedItemId, setHighlightedItemId] = React.useState<null | number>(null);
 	const [selectedCategory, setSelectedCategoryState] = React.useState<ThingCategory>(ThingCategory.ITEM);
 	const settingItemRef = React.useRef(false);
@@ -160,21 +157,53 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 	const [formatConfig, setFormatConfig] = React.useState<FormatConfig>(TIBIA_FORMAT_CONFIG);
 	const spriteSize = formatConfig.spriteSize;
 	const [spriteLoadVersion, setSpriteLoadVersion] = React.useState(0);
-	const [unsavedChanges, setUnsavedChanges] = React.useState<Set<string>>(new Set());
 	const [newItemKeys, setNewItemKeys] = React.useState<Set<string>>(new Set());
-	const [modifiedSinceCompile, setModifiedSinceCompile] = React.useState<
-		Map<string, { id: number; data: ThingType; category: ThingCategory }>
-	>(new Map());
-	const [originalItemsSinceCompile, setOriginalItemsSinceCompile] = React.useState<
-		Map<string, { id: number; data: ThingType; category: ThingCategory }>
-	>(new Map());
-	const [modifiedSprites, setModifiedSprites] = React.useState<Map<number, Sprite>>(new Map());
-	const [modifiedServerIds, setModifiedServerIds] = React.useState<Set<number>>(new Set());
-	const [datDirty, setDatDirty] = React.useState(false);
-	const [hasPendingDraft, setHasPendingDraft] = React.useState(false);
-	const undoStackRef = React.useRef<UndoEntry[]>([]);
-	const redoStackRef = React.useRef<UndoEntry[]>([]);
-	const [historyVersion, setHistoryVersion] = React.useState(0);
+	const {
+		changes,
+		trackEdit,
+		hasChanges,
+		markDatDirty,
+		clearChanges,
+		pendingChanges,
+		forgetServerChanges,
+		markServerItemsModified
+	} = useChangeTracking();
+	const { getDraft, setDraft, draftKeys, clearDrafts, draftedThings } = useThingDrafts();
+	const isLoadingRef = React.useRef(false);
+
+	const notifyDataChanged = React.useCallback(() => setUpdateCounter((c) => c + 1), []);
+	const notifySpritesLoaded = React.useCallback(() => setSpriteLoadVersion((v) => v + 1), []);
+	const queueSearchSync = useSearchSync(data);
+
+	const forgetNewItems = React.useCallback((refs: ThingRef[]) => {
+		const forgotten = new Set(refs.map(({ id, category }) => thingKey(id, category)));
+		setNewItemKeys((keys) => {
+			const remaining = [...keys].filter((key) => !forgotten.has(key));
+			return remaining.length === keys.size ? keys : new Set(remaining);
+		});
+	}, []);
+
+	const handleEdit = React.useCallback(
+		(before: EditSnapshot, after: EditSnapshot) => {
+			if (!data) return;
+			trackEdit(data, before, after);
+			const removed = Array.from(after.things.values()).filter(({ thing }) => !thing);
+			for (const { id, category } of removed) setDraft(id, category, null);
+			if (removed.length > 0) forgetNewItems(removed);
+			queueSearchSync(after.things.values());
+			if (after.sprites.size > 0) notifySpritesLoaded();
+			notifyDataChanged();
+		},
+		[data, setDraft, trackEdit, forgetNewItems, queueSearchSync, notifyDataChanged, notifySpritesLoaded]
+	);
+
+	const { undo, redo, canUndo, canRedo, runEdit, beginEdit, commitEdit, clearHistory } = useEditHistory({
+		data,
+		formatConfig,
+		isLoadingRef,
+		onEdit: handleEdit
+	});
+
 	const [autoSyncServer, setAutoSyncServerState] = React.useState<boolean>(() => {
 		try {
 			return typeof window === 'undefined' ? true : localStorage.getItem('sprite-forge-otb-autosync') !== 'false';
@@ -193,7 +222,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 	}, []);
 
 	const saveOpenedItemsState = React.useCallback(
-		(items: ThingType[], openedId: null | number, openedCategory: null | ThingCategory) => {
+		(items: ThingRef[], openedId: null | number, openedCategory: null | ThingCategory) => {
 			try {
 				if (typeof window !== 'undefined') {
 					const itemsToSave = items.map((item) => ({ id: item.id, category: item.category }));
@@ -215,21 +244,11 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
 	const removeOpenedItem = React.useCallback(
 		(id: number, category: ThingCategory) => {
-			setOpenedItems((prev) => {
-				const newItems = prev.filter((item) => !(item.id === id && item.category === category));
-				return newItems;
-			});
+			setOpenedRefs((prev) => prev.filter((item) => !(item.id === id && item.category === category)));
 			if (openedItemId === id && openedItemCategory === category) {
 				setOpenedItemIdState(null);
 				setOpenedItemCategoryState(null);
 			}
-
-			const key = `${category}-${id}`;
-			setUnsavedChanges((prev) => {
-				const next = new Set(prev);
-				next.delete(key);
-				return next;
-			});
 		},
 		[openedItemId, openedItemCategory]
 	);
@@ -237,10 +256,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 	const replaceData = React.useCallback(
 		async (reloaded: AssetData) => {
 			await closeReplacedSpr(data, reloaded);
-			undoStackRef.current = [];
-			redoStackRef.current = [];
-			setHistoryVersion((v) => v + 1);
-			setOpenedItems((items) => items.flatMap(({ id, category }) => getCategoryMap(reloaded, category).get(id) ?? []));
+			clearHistory();
 			setDataState(reloaded);
 			setUpdateCounter((c) => c + 1);
 			localStorage.setItem('sprite-forge-spr-path', reloaded.sprPath ?? '');
@@ -280,14 +296,12 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
 			setOpenedItemIdState(null);
 			setOpenedItemCategoryState(null);
-			setOpenedItems([]);
+			setOpenedRefs([]);
 			setHighlightedItemId(null);
-			setUnsavedChanges(new Set());
 			setNewItemKeys(new Set());
 			setSelectedCategoryState(ThingCategory.ITEM);
-			undoStackRef.current = [];
-			redoStackRef.current = [];
-			setHistoryVersion((v) => v + 1);
+			clearHistory();
+			clearDrafts();
 
 			hasRestoredRef.current = false;
 			hasPreloadedRef.current = false;
@@ -316,6 +330,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 	);
 
 	const setLoading = React.useCallback((loading: boolean, progress?: { stage: string; total: number; current: number }) => {
+		isLoadingRef.current = loading;
 		setIsLoading(loading);
 		setLoadingProgress(progress || null);
 	}, []);
@@ -328,15 +343,14 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		setError(null);
 		setOpenedItemIdState(null);
 		setOpenedItemCategoryState(null);
-		setOpenedItems([]);
+		setOpenedRefs([]);
 		setHighlightedItemId(null);
 		setSelectedCategory(ThingCategory.ITEM);
 		setOpenedSpriteId(null);
-		setUnsavedChanges(new Set());
 		setNewItemKeys(new Set());
-		undoStackRef.current = [];
-		redoStackRef.current = [];
-		setHistoryVersion((v) => v + 1);
+		clearHistory();
+		clearDrafts();
+		clearChanges();
 		try {
 			if (typeof window !== 'undefined') {
 				localStorage.removeItem('sprite-forge-opened-items');
@@ -389,7 +403,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 			data.serverItems = serverItems;
 			data.otbPath = serverItems.otbPath;
 			data.xmlPath = serverItems.xmlPath;
-			setModifiedServerIds(new Set());
+			forgetServerChanges();
 			setUpdateCounter((c) => c + 1);
 		},
 		[data]
@@ -423,148 +437,37 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
 	const updateServerItem = React.useCallback(
 		(serverId: number, updates: Partial<ServerItem>) => {
-			const sd = data?.serverItems;
-			if (!sd) return;
-			const item = sd.items.get(serverId);
+			const item = data?.serverItems?.items.get(serverId);
 			if (!item) return;
-			const previousClientId = item.clientId;
-			Object.assign(item, updates);
-			setModifiedServerIds((prev) => {
-				const next = new Set(prev);
-				next.add(serverId);
-				return next;
-			});
-			setUnsavedChanges((prev) => {
-				const next = new Set(prev);
-				next.add(`${ThingCategory.ITEM}-${previousClientId}`);
-				next.add(`${ThingCategory.ITEM}-${item.clientId}`);
-				return next;
-			});
-			setUpdateCounter((c) => c + 1);
+			const mergeKey = `server-${serverId}-${Object.keys(updates).join()}`;
+			runEdit('Edit server item', { serverIds: [serverId] }, () => Object.assign(item, updates), mergeKey);
 		},
-		[data]
+		[data, runEdit]
 	);
 
 	const createMissingServerItems = React.useCallback((): { created: number } => {
 		const sd = data?.serverItems;
 		if (!data || !sd) return { created: 0 };
 
-		let maxServerId = 0;
-		for (const id of sd.items.keys()) if (id > maxServerId) maxServerId = id;
-
-		const newIds: number[] = [];
-		for (const thing of data.items.values()) {
-			const serverIds = sd.byClientId.get(thing.id);
-			if (serverIds && serverIds.length > 0) continue;
-			if (!thingHasSprites(thing)) continue;
-			const newItem = createServerItemFromThing(thing, ++maxServerId, data.version.value);
-			sd.items.set(newItem.serverId, newItem);
-			sd.byClientId.set(thing.id, [newItem.serverId]);
-			newIds.push(newItem.serverId);
+		const missing = [...data.items.values()].filter((thing) => !sd.byClientId.get(thing.id)?.length && thingHasSprites(thing));
+		if (missing.length > 0) {
+			runEdit('Create server items', { things: missing.map(({ id, category }) => ({ id, category })) }, () => {
+				for (const thing of missing) linkNewServerItem(sd, thing, data.version.value);
+			});
 		}
+		return { created: missing.length };
+	}, [data, runEdit]);
 
-		if (newIds.length > 0) {
-			setModifiedServerIds((prev) => {
-				const next = new Set(prev);
-				for (const id of newIds) next.add(id);
-				return next;
-			});
-			setUpdateCounter((c) => c + 1);
-		}
-
-		return { created: newIds.length };
-	}, [data]);
-
-	const ensureServerItem = React.useCallback(
-		(clientId: number): boolean => {
-			const sd = data?.serverItems;
-			if (!data || !sd) return false;
-			const existing = sd.byClientId.get(clientId);
-			if (existing && existing.length > 0) return false;
-			const thing = data.items.get(clientId);
-			if (!thing) return false;
-
-			let maxServerId = 0;
-			for (const id of sd.items.keys()) if (id > maxServerId) maxServerId = id;
-
-			const newItem = createServerItemFromThing(thing, maxServerId + 1, data.version.value);
-			sd.items.set(newItem.serverId, newItem);
-			sd.byClientId.set(clientId, [newItem.serverId]);
-			setModifiedServerIds((prev) => {
-				const next = new Set(prev);
-				next.add(newItem.serverId);
-				return next;
-			});
-			setUnsavedChanges((prev) => {
-				const next = new Set(prev);
-				next.add(`${ThingCategory.ITEM}-${clientId}`);
-				return next;
-			});
-			setUpdateCounter((c) => c + 1);
-			return true;
+	const createServerItem = React.useCallback(
+		(clientId: number) => {
+			const thing = data?.items.get(clientId);
+			if (!data?.serverItems || !thing) return;
+			const serverItems = data.serverItems;
+			runEdit('Create server item', { things: [{ id: clientId, category: ThingCategory.ITEM }] }, () =>
+				linkNewServerItem(serverItems, thing, data.version.value)
+			);
 		},
-		[data]
-	);
-
-	const duplicateServerItemsForClient = React.useCallback(
-		(sourceClientId: number, targetClientId: number): boolean => {
-			const sd = data?.serverItems;
-			if (!data || !sd) return false;
-
-			const newServerIds = duplicateServerItemsForClientData(sd, sourceClientId, targetClientId);
-			if (newServerIds.length === 0) return false;
-
-			setModifiedServerIds((prev) => {
-				const next = new Set(prev);
-				for (const id of newServerIds) next.add(id);
-				return next;
-			});
-			setUpdateCounter((c) => c + 1);
-			return true;
-		},
-		[data]
-	);
-
-	const deleteServerItemsForClients = React.useCallback(
-		(clientIds: number[]) => {
-			const sd = data?.serverItems;
-			if (!data || !sd) return;
-
-			const toRemove = new Set<number>();
-			for (const cid of clientIds) {
-				const sids = sd.byClientId.get(cid);
-				if (sids) for (const sid of sids) toRemove.add(sid);
-				sd.byClientId.delete(cid);
-			}
-			if (toRemove.size === 0) return;
-
-			let maxServerId = 0;
-			for (const id of sd.items.keys()) if (id > maxServerId) maxServerId = id;
-
-			while (toRemove.has(maxServerId)) {
-				sd.items.delete(maxServerId);
-				toRemove.delete(maxServerId);
-				let next = 0;
-				for (const id of sd.items.keys()) if (id > next) next = id;
-				maxServerId = next;
-			}
-
-			const touched: number[] = [];
-			for (const sid of toRemove) {
-				const placeholder = createServerItem(sid, 0);
-				placeholder.type = SERVER_ITEM_TYPE.Deprecated;
-				sd.items.set(sid, placeholder);
-				touched.push(sid);
-			}
-
-			setModifiedServerIds((prev) => {
-				const next = new Set(prev);
-				for (const sid of touched) next.add(sid);
-				return next;
-			});
-			setUpdateCounter((c) => c + 1);
-		},
-		[data]
+		[data, runEdit]
 	);
 
 	const reloadServerAttributes = React.useCallback((): { synced: number } => {
@@ -584,16 +487,12 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		}
 
 		if (ids.length > 0) {
-			setModifiedServerIds((prev) => {
-				const next = new Set(prev);
-				for (const id of ids) next.add(id);
-				return next;
-			});
-			setUpdateCounter((c) => c + 1);
+			markServerItemsModified(ids);
+			notifyDataChanged();
 		}
 
 		return { synced: ids.length };
-	}, [data]);
+	}, [data, notifyDataChanged, markServerItemsModified]);
 
 	const setOpenedItemId = React.useCallback(
 		(id: null | number, category?: ThingCategory) => {
@@ -604,12 +503,9 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				const thing = getThing(id, itemCategory);
 				if (thing) {
 					setOpenedItemCategoryState(thing.category);
-					setOpenedItems((prev) => {
+					setOpenedRefs((prev) => {
 						const exists = prev.some((item) => item.id === thing.id && item.category === thing.category);
-						if (!exists) {
-							return [...prev, thing];
-						}
-						return prev;
+						return exists ? prev : [...prev, { id: thing.id, category: thing.category }];
 					});
 				}
 			} else {
@@ -619,7 +515,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				settingItemRef.current = false;
 			}, 0);
 		},
-		[data, selectedCategory, getThing, saveOpenedItemsState]
+		[data, selectedCategory, getThing]
 	);
 
 	const setSelectedCategory = React.useCallback((category: ThingCategory) => {
@@ -633,9 +529,20 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		[setOpenedItemId]
 	);
 
+	const openedItems = React.useMemo(
+		() => openedRefs.flatMap(({ id, category }) => getThing(id, category) ?? []),
+		[openedRefs, getThing]
+	);
+
 	React.useEffect(() => {
-		saveOpenedItemsState(openedItems, openedItemId, openedItemCategory);
-	}, [openedItems, openedItemId, openedItemCategory, saveOpenedItemsState]);
+		if (!data || !openedItemId || !openedItemCategory || getThing(openedItemId, openedItemCategory)) return;
+		setOpenedItemIdState(null);
+		setOpenedItemCategoryState(null);
+	}, [data, getThing, openedItemId, openedItemCategory]);
+
+	React.useEffect(() => {
+		saveOpenedItemsState(openedRefs, openedItemId, openedItemCategory);
+	}, [openedRefs, openedItemId, openedItemCategory, saveOpenedItemsState]);
 
 	React.useEffect(() => {
 		if (data && !hasRestoredRef.current) {
@@ -646,15 +553,15 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 						const savedState = JSON.parse(saved);
 						if (savedState.items && savedState.items.length > 0) {
 							hasRestoredRef.current = true;
-							const restoredItems: ThingType[] = [];
+							const restoredItems: ThingRef[] = [];
 							for (const { id, category } of savedState.items) {
 								const thing = getThing(id, category);
 								if (thing) {
-									restoredItems.push(thing);
+									restoredItems.push({ id, category });
 								}
 							}
 							if (restoredItems.length > 0) {
-								setOpenedItems(restoredItems);
+								setOpenedRefs(restoredItems);
 							}
 							if (savedState.openedId !== null && savedState.openedCategory) {
 								const thing = getThing(savedState.openedId, savedState.openedCategory);
@@ -677,205 +584,69 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		}
 	}, [data, getThing]);
 
-	const markThingModified = React.useCallback(
-		(id: number, category: ThingCategory, before?: null | ThingType) => {
-			if (!data) return;
-			const key = `${category}-${id}`;
-
-			if (before) {
-				setOriginalItemsSinceCompile((prev) => {
-					if (prev.has(key)) return prev;
-					const next = new Map(prev);
-					next.set(key, { id, category, data: structuredClone(before) as ThingType });
-					return next;
-				});
-			}
-
-			const thing = getCategoryMap(data, category).get(id) ?? createThingType(id, category, formatConfig);
-
-			setModifiedSinceCompile((prev) => {
-				const next = new Map(prev);
-				next.set(key, { id, category, data: { ...thing } });
-				return next;
-			});
-		},
-		[data, formatConfig]
-	);
-
 	const updateThing = React.useCallback(
-		(id: number, category: ThingCategory, updates: Partial<ThingType>) => {
+		(id: number, category: ThingCategory, updates: Partial<ThingType>, { mergeKey, label = 'Edit' }: EditOptions = {}) => {
 			if (!data) return;
-
-			const collection = getCategoryMap(data, category);
-
-			if (collection.has(id)) {
-				const thing = collection.get(id)!;
-				const key = `${category}-${id}`;
-				const before = structuredClone(thing) as ThingType;
-
-				Object.assign(thing, updates);
-				markThingModified(id, category, before);
-
-				setUpdateCounter((prev) => prev + 1);
-				setUnsavedChanges((prev) => {
-					const next = new Set(prev);
-					next.delete(key);
-					return next;
-				});
-			}
+			const things = getCategoryMap(data, category);
+			const thing = things.get(id);
+			if (thing) runEdit(label, { things: [{ id, category }] }, () => things.set(id, { ...thing, ...updates }), mergeKey);
 		},
-		[data, markThingModified]
+		[data, runEdit]
 	);
 
 	const hasUnsavedChanges = React.useCallback(
 		(id: number, category: ThingCategory): boolean => {
-			const key = `${category}-${id}`;
-			return unsavedChanges.has(key);
+			const key = thingKey(id, category);
+			return draftKeys.has(key) || newItemKeys.has(key);
 		},
-		[unsavedChanges]
+		[draftKeys, newItemKeys]
 	);
 
-	const markUnsavedChanges = React.useCallback((id: number, category: ThingCategory, hasChanges: boolean) => {
-		const key = `${category}-${id}`;
-		setUnsavedChanges((prev) => {
-			const next = new Set(prev);
-			if (hasChanges) {
-				next.add(key);
-			} else {
-				next.delete(key);
-			}
-			return next;
-		});
-	}, []);
+	const applyDrafts = React.useCallback(
+		(refs: ThingRef[] = draftedThings()): number => {
+			if (!data) return 0;
+			const pending = refs.flatMap(({ id, category }) => {
+				const draft = getDraft(id, category);
+				const thing = getCategoryMap(data, category).get(id);
+				return draft && thing ? [{ id, thing, category, updates: draftUpdates(rebaseDraft(draft, { ...thing })) }] : [];
+			});
+			for (const { id, category } of refs) setDraft(id, category, null);
+			runEdit('Edit', { things: pending }, () => {
+				for (const { id, thing, updates, category } of pending) {
+					getCategoryMap(data, category).set(id, { ...thing, ...updates });
+				}
+			});
+			return pending.length;
+		},
+		[data, runEdit, getDraft, setDraft, draftedThings]
+	);
 
 	const isNewItem = React.useCallback(
 		(id: number, category: ThingCategory): boolean => {
-			return newItemKeys.has(`${category}-${id}`);
+			return newItemKeys.has(thingKey(id, category));
 		},
 		[newItemKeys]
 	);
 
-	const markAsNewItem = React.useCallback((id: number, category: ThingCategory) => {
-		setNewItemKeys((prev) => {
-			const next = new Set(prev);
-			next.add(`${category}-${id}`);
-			return next;
-		});
+	const markAsNewItems = React.useCallback((refs: ThingRef[]) => {
+		setNewItemKeys((prev) => new Set([...prev, ...refs.map(({ id, category }) => thingKey(id, category))]));
 	}, []);
 
-	const clearNewItem = React.useCallback((id: number, category: ThingCategory) => {
-		setNewItemKeys((prev) => {
-			if (!prev.has(`${category}-${id}`)) return prev;
-			const next = new Set(prev);
-			next.delete(`${category}-${id}`);
-			return next;
-		});
-	}, []);
-
-	const notifySpritesLoaded = React.useCallback(() => {
-		setSpriteLoadVersion((v) => v + 1);
-	}, []);
+	const clearNewItem = React.useCallback(
+		(id: number, category: ThingCategory) => forgetNewItems([{ id, category }]),
+		[forgetNewItems]
+	);
 
 	const notifySpriteImport = React.useCallback(() => {
 		setSpriteImportVersion((v) => v + 1);
 	}, []);
-
-	const notifyDataChanged = React.useCallback(
-		(spriteIds?: number[]) => {
-			setUpdateCounter((c) => c + 1);
-
-			if (spriteIds && spriteIds.length > 0 && data) {
-				setModifiedSprites((prev) => {
-					const next = new Map(prev);
-					for (const spriteId of spriteIds) {
-						const sprite = data.sprites.get(spriteId);
-						if (sprite) {
-							next.set(spriteId, sprite);
-						} else {
-							next.set(spriteId, {
-								id: spriteId,
-								isEmpty: true,
-								transparent: data.transparency,
-								rgbaPixels: new Uint8Array(4096),
-								compressedPixels: new Uint8Array(0)
-							} as Sprite);
-						}
-					}
-					return next;
-				});
-			}
-		},
-		[data]
-	);
-
-	const captureUndo = React.useCallback(
-		(category: ThingCategory, ids: number[]): ItemSnapshot => {
-			if (!data) return { category, count: 0, entries: [] };
-			const map = getCategoryMap(data, category);
-			return {
-				category,
-				count: getCategoryCount(data, category),
-				entries: ids.map((id) => ({
-					id,
-					thing: map.has(id) ? (structuredClone(map.get(id)!) as ThingType) : null
-				}))
-			};
-		},
-		[data]
-	);
-
-	const pushUndo = React.useCallback((before: ItemSnapshot, after: ItemSnapshot, label: string) => {
-		undoStackRef.current.push({ after, label, before });
-		if (undoStackRef.current.length > 100) undoStackRef.current.shift();
-		redoStackRef.current = [];
-		setHistoryVersion((v) => v + 1);
-	}, []);
-
-	const applyItemSnapshot = React.useCallback(
-		(snap: ItemSnapshot) => {
-			if (!data) return;
-			const map = getCategoryMap(data, snap.category);
-			for (const entry of snap.entries) {
-				const before = map.get(entry.id) ?? null;
-				if (entry.thing === null) map.delete(entry.id);
-				else map.set(entry.id, structuredClone(entry.thing) as ThingType);
-				markThingModified(entry.id, snap.category, before);
-			}
-			setCategoryCount(data, snap.category, snap.count);
-		},
-		[data, markThingModified]
-	);
-
-	const undo = React.useCallback((): null | string => {
-		const entry = undoStackRef.current.pop();
-		if (!entry) return null;
-		applyItemSnapshot(entry.before);
-		redoStackRef.current.push(entry);
-		setHistoryVersion((v) => v + 1);
-		notifyDataChanged();
-		return entry.label;
-	}, [applyItemSnapshot, notifyDataChanged]);
-
-	const redo = React.useCallback((): null | string => {
-		const entry = redoStackRef.current.pop();
-		if (!entry) return null;
-		applyItemSnapshot(entry.after);
-		undoStackRef.current.push(entry);
-		setHistoryVersion((v) => v + 1);
-		notifyDataChanged();
-		return entry.label;
-	}, [applyItemSnapshot, notifyDataChanged]);
-
-	const canUndo = historyVersion >= 0 && undoStackRef.current.length > 0;
-	const canRedo = historyVersion >= 0 && redoStackRef.current.length > 0;
 
 	React.useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if (!(e.ctrlKey || e.metaKey)) return;
 			const key = e.key.toLowerCase();
 			if (key !== 'z' && key !== 'y') return;
-			const el = document.activeElement as null | HTMLElement;
-			if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+			if (isEditableTarget(document.activeElement) || isDialogOpen()) return;
 			if (key === 'y' || (key === 'z' && e.shiftKey)) {
 				e.preventDefault();
 				redo();
@@ -901,20 +672,12 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 		[data]
 	);
 
-	const markDatDirty = React.useCallback(() => setDatDirty(true), []);
-
-	const hasModifiedItems = React.useCallback(() => {
-		return datDirty || modifiedSinceCompile.size > 0 || modifiedSprites.size > 0 || modifiedServerIds.size > 0;
-	}, [datDirty, modifiedSinceCompile, modifiedSprites, modifiedServerIds]);
+	const hasModifiedItems = React.useCallback(() => hasChanges(), [changes, hasChanges]);
 
 	const clearModifiedTracking = React.useCallback(() => {
-		setDatDirty(false);
-		setModifiedSinceCompile(new Map());
-		setOriginalItemsSinceCompile(new Map());
-		setModifiedSprites(new Map());
-		setModifiedServerIds(new Set());
+		clearChanges();
 		setNewItemKeys(new Set());
-	}, []);
+	}, [clearChanges]);
 
 	const compileFiles = React.useCallback(async (): Promise<null | { synced: number; created: number }> => {
 		if (!data) {
@@ -928,26 +691,27 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
 		let compileSucceeded = false;
 		try {
+			const pending = pendingChanges();
 			const result = await handler.compile({
 				data,
 				autoSyncServer,
-				modifiedSprites,
-				modifiedServerIds,
-				forceDatWrite: datDirty,
-				modifiedItems: modifiedSinceCompile,
-				originalItems: originalItemsSinceCompile,
+				modifiedItems: pending.things,
+				forceDatWrite: pending.datDirty,
+				modifiedSprites: pending.sprites,
+				originalItems: pending.originalItems,
+				modifiedServerIds: pending.serverIds,
 				onProgress: (stage, current, total) => {
 					setLoading(true, { stage, total, current });
 				},
-				confirmXmlRewrite: () =>
-					confirm({
+				confirmXmlRewrite: async () =>
+					(await confirm({
 						variant: 'warning',
 						confirmLabel: 'Rewrite',
 						title: 'Rewrite items.xml?',
 						cancelLabel: 'Keep file untouched',
 						description:
 							'items.xml could not be updated in place. Saving it requires rewriting the whole file, which may change its formatting and drop comments. The OTB file is saved either way.'
-					})
+					})) === true
 			});
 			compileSucceeded = true;
 			return result;
@@ -957,18 +721,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 			}
 			setLoading(false);
 		}
-	}, [
-		data,
-		confirm,
-		datDirty,
-		formatConfig,
-		modifiedSinceCompile,
-		modifiedSprites,
-		modifiedServerIds,
-		autoSyncServer,
-		originalItemsSinceCompile,
-		clearModifiedTracking
-	]);
+	}, [data, confirm, setLoading, formatConfig, pendingChanges, autoSyncServer, clearModifiedTracking]);
 
 	const restoreCommit = React.useCallback(
 		async (hash: string) => {
@@ -976,6 +729,7 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				throw new Error('No project open');
 			}
 
+			const { loadSprites } = await import('~/lib/formats/sprites');
 			const { getCommitState, belongsToProject, decodeCommitSpritePayload } = await import('~/lib/versionControl');
 			const commit = await getCommitState(hash);
 			if (!commit) {
@@ -985,53 +739,39 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				throw new Error('This version belongs to another project');
 			}
 
-			let itemsRestored = 0;
-			let itemsSkipped = 0;
-			let spritesRestored = 0;
-			let spritesSkipped = 0;
+			const items = commit.items.filter((entry) => entry.before);
+			const sprites = commit.sprites.filter((entry) => entry.before || entry.id <= data.spritesCount);
+			await loadSprites(
+				data,
+				sprites.map(({ id }) => id)
+			);
 
-			for (const entry of commit.items) {
-				if (!entry.before) {
-					itemsSkipped++;
-					continue;
+			const scope = { spriteIds: sprites.map(({ id }) => id), things: items.map(({ id, category }) => ({ id, category })) };
+			runEdit('Restore version', scope, () => {
+				for (const { id, before, category } of items) getCategoryMap(data, category).set(id, structuredClone(before!));
+				for (const { id, before } of sprites) {
+					const payload = before ? decodeCommitSpritePayload(before) : null;
+					const compressedPixels = payload?.compressedPixels ?? new Uint8Array(0);
+					const transparent = payload?.transparent ?? data.transparency;
+					data.sprites.set(id, {
+						id,
+						transparent,
+						compressedPixels,
+						isEmpty: compressedPixels.length === 0,
+						rgbaPixels: decompressPixels(compressedPixels, transparent)
+					});
+					data.spritesCount = Math.max(data.spritesCount, id);
 				}
-				updateThing(entry.id, entry.category, entry.before);
-				itemsRestored++;
-			}
+			});
 
-			const restoredSpriteIds: number[] = [];
-			for (const entry of commit.sprites) {
-				if (!entry.before) {
-					if (data.sprites.has(entry.id)) {
-						data.sprites.delete(entry.id);
-						restoredSpriteIds.push(entry.id);
-						spritesRestored++;
-					} else {
-						spritesSkipped++;
-					}
-					continue;
-				}
-				const payload = decodeCommitSpritePayload(entry.before);
-				data.sprites.set(entry.id, {
-					id: entry.id,
-					transparent: payload.transparent,
-					rgbaPixels: new Uint8Array(4096),
-					compressedPixels: payload.compressedPixels,
-					isEmpty: payload.compressedPixels.length === 0
-				} as Sprite);
-				restoredSpriteIds.push(entry.id);
-				spritesRestored++;
-			}
-
-			if (restoredSpriteIds.length > 0) {
-				notifyDataChanged(restoredSpriteIds);
-			} else {
-				notifyDataChanged();
-			}
-
-			return { itemsSkipped, itemsRestored, spritesSkipped, spritesRestored };
+			return {
+				itemsRestored: items.length,
+				spritesRestored: sprites.length,
+				itemsSkipped: commit.items.length - items.length,
+				spritesSkipped: commit.sprites.length - sprites.length
+			};
 		},
-		[data, updateThing, notifyDataChanged]
+		[data, runEdit]
 	);
 
 	return (
@@ -1044,18 +784,22 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				setData,
 				canUndo,
 				canRedo,
+				runEdit,
 				setError,
 				getThing,
-				pushUndo,
+				getDraft,
+				setDraft,
+				beginEdit,
 				isLoading,
 				clearData,
 				getSprite,
 				isNewItem,
+				commitEdit,
 				spriteSize,
 				setLoading,
+				applyDrafts,
 				updateThing,
 				openedItems,
-				captureUndo,
 				replaceData,
 				spriteReader,
 				openedItemId,
@@ -1065,22 +809,19 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				markDatDirty,
 				restoreCommit,
 				updateCounter,
-				markAsNewItem,
 				getServerItem,
+				markAsNewItems,
 				openedSpriteId,
 				autoSyncServer,
 				loadingProgress,
 				setOpenedItemId,
-				modifiedSprites,
 				setFormatConfig,
-				hasPendingDraft,
+				createServerItem,
 				removeOpenedItem,
 				selectedCategory,
 				hasModifiedItems,
 				updateServerItem,
 				setServerProfile,
-				ensureServerItem,
-				markThingModified,
 				attachServerItems,
 				highlightedItemId,
 				setOpenedSpriteId,
@@ -1089,23 +830,21 @@ export const AssetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 				notifyDataChanged,
 				setAutoSyncServer,
 				openedItemCategory,
-				markUnsavedChanges,
 				notifySpriteImport,
-				setHasPendingDraft,
 				setSelectedCategory,
 				notifySpritesLoaded,
 				highlightedSpriteId,
 				spriteImportVersion,
 				setHighlightedItemId,
-				modifiedSinceCompile,
 				clearModifiedTracking,
 				reloadServerAttributes,
 				setHighlightedSpriteId,
 				getServerItemsForClient,
 				createMissingServerItems,
 				setSelectedCategoryAndItem,
-				deleteServerItemsForClients,
-				duplicateServerItemsForClient
+				modifiedSprites: changes.sprites,
+				hasPendingDraft: draftKeys.size > 0,
+				modifiedSinceCompile: changes.things
 			}}
 		>
 			{children}

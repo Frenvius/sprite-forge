@@ -1,3 +1,4 @@
+import type { ThingDraft } from '~/usecase/util/thingDraft';
 import type { SceneTile } from '~/usecase/util/spriteLayoutUtils';
 import type { OutfitData, Visibility } from '~/usecase/context/PropertiesContext/types';
 
@@ -6,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 import { useToast } from '~/usecase/hooks/useToast';
 import { ZOOM_LEVELS } from '~/usecase/util/constants';
+import { sameState } from '~/usecase/util/editHistory';
 import { type Sprite, type ThingType } from '~/lib/formats/tibia';
 import { useAnimation } from '~/usecase/context/AnimationContext';
 import { useAssetData } from '~/usecase/context/AssetDataContext';
@@ -13,8 +15,23 @@ import { FLAG_DEPENDENT_VALUES } from '~/lib/formats/tibia/propertySchema';
 import { ThingCategory, getCategoryRenderConfig } from '~/lib/formats/tibia';
 import { useGeneralSettings } from '~/usecase/context/GeneralSettingsContext';
 import { loadItemState, saveItemState, getItemStateKey, type ItemPropertiesState } from '~/usecase/util/itemStateUtils';
+import {
+	viewGroup,
+	updateDraft,
+	isDimension,
+	rebaseDraft,
+	spriteTotal,
+	draftUpdates,
+	isDraftDirty,
+	withFrameGroups,
+	initialGroupIndex,
+	MAX_THING_SPRITES,
+	resizeSpriteIndex,
+	parsePropertyNumber
+} from '~/usecase/util/thingDraft';
 
-const SPRITE_INDEX_DIMS = new Set(['width', 'height', 'layers', 'frames', 'patternX', 'patternY', 'patternZ']);
+const FIXED_OFFSET = 8;
+const FIXED_OFFSET_VERSION = 750;
 
 export const useObjectProperties = (override?: {
 	item: null | ThingType;
@@ -24,6 +41,8 @@ export const useObjectProperties = (override?: {
 	const {
 		data,
 		getThing,
+		getDraft,
+		setDraft,
 		isNewItem,
 		spriteSize,
 		updateThing,
@@ -34,13 +53,11 @@ export const useObjectProperties = (override?: {
 		setOpenedItemId,
 		removeOpenedItem,
 		selectedCategory,
-		hasUnsavedChanges,
 		openedItemCategory,
-		markUnsavedChanges,
-		setHasPendingDraft,
 		notifySpritesLoaded,
 		setHighlightedSpriteId
 	} = useAssetData();
+	const { toast } = useToast();
 	const { settings } = useGeneralSettings();
 	const autoPlayRef = React.useRef(settings.autoPlayAnimation);
 	autoPlayRef.current = settings.autoPlayAnimation;
@@ -49,265 +66,133 @@ export const useObjectProperties = (override?: {
 	const projectItem = openedItemId && openedItemCategory ? getThing(openedItemId, openedItemCategory) : null;
 	const item = override ? override.item : projectItem;
 
-	const [draftItem, setDraftItem] = React.useState<typeof item>(null);
-	const [hasChanges, setHasChanges] = React.useState(false);
+	const clientVersion = override?.clientVersion ?? data?.version.value ?? 0;
+	const [session, setSession] = React.useState<null | ThingDraft>(null);
 	const [showCloseConfirm, setShowCloseConfirm] = React.useState(false);
-	const [selectedFrameGroup, setSelectedFrameGroup] = React.useState(0);
-	const selectedFrameGroupRef = React.useRef(0);
-	const originalItemRef = React.useRef<typeof item>(null);
+	const sessionRef = React.useRef<null | ThingDraft>(null);
+	const spriteSourceRef = React.useRef<null | ThingType>(null);
 	const stashedValuesRef = React.useRef<Record<string, Record<string, any>>>({});
-	const isNewItemRef = React.useRef(isNewItem);
-	const hasUnsavedChangesRef = React.useRef(hasUnsavedChanges);
-	isNewItemRef.current = isNewItem;
-	hasUnsavedChangesRef.current = hasUnsavedChanges;
+	const draftItem = session?.draft ?? null;
+	const selectedFrameGroup = session?.selectedGroup ?? 0;
+	const isNew = !override && !!openedItemId && !!openedItemCategory && isNewItem(openedItemId, openedItemCategory);
+	const isDirty = React.useMemo(() => !!session && isDraftDirty(session), [session]);
+	const hasChanges = isDirty || isNew;
+	const original = React.useMemo(() => (session ? viewGroup(session.base, session.selectedGroup) : null), [session]);
+	const usesFrameGroups = !override && !!data?.frameGroups;
+
+	const showSession = React.useCallback((next: null | ThingDraft) => {
+		sessionRef.current = next;
+		setSession(next);
+	}, []);
+
+	const changeSession = React.useCallback(
+		(next: ThingDraft) => {
+			showSession(next);
+			if (!override) setDraft(next.base.id, next.base.category, isDraftDirty(next) ? next : null);
+		},
+		[override, setDraft, showSession]
+	);
+
+	const changeTexture = (next: ThingDraft) => {
+		spriteSourceRef.current = next.draft;
+		changeSession(next);
+		setCurrentFrame(0);
+	};
 
 	React.useEffect(() => {
 		if (override) return;
-		if (item && openedItemId && openedItemCategory) {
-			let initialItem = { ...item };
-			let initialGroup = 0;
-
-			if (item.category === ThingCategory.OUTFIT) {
-				const versionSupportsFrameGroups = (data?.version.value || 0) >= 1057;
-
-				if (versionSupportsFrameGroups && (!initialItem.frameGroupsData || initialItem.frameGroupsData.length === 0)) {
-					initialItem.frameGroupsData = [
-						{
-							type: 0,
-							width: initialItem.width,
-							height: initialItem.height,
-							layers: initialItem.layers,
-							frames: initialItem.frames,
-							patternX: initialItem.patternX,
-							patternY: initialItem.patternY,
-							patternZ: initialItem.patternZ,
-							exactSize: initialItem.exactSize,
-							loopCount: initialItem.loopCount,
-							startFrame: initialItem.startFrame,
-							isAnimation: initialItem.isAnimation,
-							animationMode: initialItem.animationMode,
-							frameDurations: initialItem.frameDurations,
-							spriteIndex: [...(initialItem.spriteIndex || [])]
-						}
-					];
-				}
-
-				if (initialItem.frameGroupsData && initialItem.frameGroupsData.length > 1) {
-					initialGroup = 1;
-					const group = initialItem.frameGroupsData[1];
-					initialItem = {
-						...initialItem,
-						width: group.width,
-						height: group.height,
-						frames: group.frames,
-						layers: group.layers,
-						patternX: group.patternX,
-						patternY: group.patternY,
-						patternZ: group.patternZ,
-						exactSize: group.exactSize,
-						spriteIndex: group.spriteIndex,
-						isAnimation: group.isAnimation,
-						loopCount: group.loopCount || 0,
-						startFrame: group.startFrame || 0,
-						animationMode: group.animationMode || 0,
-						frameDurations: group.frameDurations || []
-					};
-				} else if (initialItem.frameGroupsData && initialItem.frameGroupsData.length === 1) {
-					const group = initialItem.frameGroupsData[0];
-					initialItem = {
-						...initialItem,
-						width: group.width,
-						height: group.height,
-						frames: group.frames,
-						layers: group.layers,
-						patternX: group.patternX,
-						patternY: group.patternY,
-						patternZ: group.patternZ,
-						exactSize: group.exactSize,
-						spriteIndex: group.spriteIndex,
-						isAnimation: group.isAnimation,
-						loopCount: group.loopCount || 0,
-						startFrame: group.startFrame || 0,
-						animationMode: group.animationMode || 0,
-						frameDurations: group.frameDurations || []
-					};
-				}
-			}
-
-			stashedValuesRef.current = {};
-			const isNew = isNewItemRef.current(openedItemId, openedItemCategory);
-			const wasMarkedUnsaved = hasUnsavedChangesRef.current(openedItemId, openedItemCategory);
-			setDraftItem(initialItem);
-			setHasChanges(isNew || wasMarkedUnsaved);
-			setSelectedFrameGroup(initialGroup);
-			selectedFrameGroupRef.current = initialGroup;
-			originalItemRef.current = { ...initialItem };
-		} else {
-			originalItemRef.current = null;
-			setDraftItem(null);
-			setHasChanges(false);
+		if (!item) {
+			showSession(null);
+			return;
 		}
-	}, [item, openedItemId, openedItemCategory, updateCounter]);
+
+		const previous = sessionRef.current;
+		const isSameItem = previous?.base.id === item.id && previous.base.category === item.category;
+		const base = item.category === ThingCategory.OUTFIT && usesFrameGroups ? withFrameGroups(item) : item;
+		const pending = getDraft(item.id, item.category);
+		const groupCount = base.frameGroupsData?.length ?? 0;
+		const selectedGroup = isSameItem && previous.selectedGroup < groupCount ? previous.selectedGroup : initialGroupIndex(base);
+		const next = pending ? rebaseDraft(pending, base) : { base, selectedGroup, draft: viewGroup(base, selectedGroup) };
+
+		if (!isSameItem) stashedValuesRef.current = {};
+		if (!isSameItem || !sameState(previous.draft.spriteIndex, next.draft.spriteIndex)) spriteSourceRef.current = next.draft;
+		showSession(next);
+		if (pending) setDraft(item.id, item.category, isDraftDirty(next) ? next : null);
+	}, [item, updateCounter, usesFrameGroups, override, getDraft, setDraft, showSession]);
 
 	const handlePropertyChange = React.useCallback(
 		(property: string, value: any) => {
-			if (!draftItem) return;
-			if (!override && (!openedItemId || !openedItemCategory)) return;
+			const current = sessionRef.current;
+			if (!current) return;
+			const { draft, selectedGroup } = current;
 
-			let finalValue = value;
-			if (typeof (draftItem as any)[property] === 'number' && typeof value === 'string') {
-				finalValue = Number(value);
+			const isNumber = typeof (draft as any)[property] === 'number';
+			const nextValue = isNumber ? parsePropertyNumber(property, value) : value;
+			if (nextValue === null) return;
+
+			const updates: Record<string, any> = { [property]: nextValue };
+			const deps = FLAG_DEPENDENT_VALUES[property];
+			if (deps && typeof nextValue === 'boolean') {
+				if (nextValue) {
+					Object.assign(updates, stashedValuesRef.current[property]);
+					delete stashedValuesRef.current[property];
+				} else {
+					stashedValuesRef.current[property] = Object.fromEntries(deps.map(({ key }) => [key, (draft as any)[key]]));
+					for (const { key, reset } of deps) updates[key] = reset;
+				}
 			}
 
-			setDraftItem((prev) => {
-				if (!prev) return null;
-				const newItem = { ...prev, [property]: finalValue };
+			if (property === 'hasOffset' && nextValue && clientVersion > 0 && clientVersion <= FIXED_OFFSET_VERSION) {
+				Object.assign(updates, { offsetX: FIXED_OFFSET, offsetY: FIXED_OFFSET });
+			}
 
-				const deps = FLAG_DEPENDENT_VALUES[property];
-				if (deps && typeof finalValue === 'boolean') {
-					if (finalValue) {
-						const stashed = stashedValuesRef.current[property];
-						if (stashed) for (const dep of deps) (newItem as any)[dep.key] = stashed[dep.key];
-						delete stashedValuesRef.current[property];
-					} else {
-						const stash: Record<string, any> = {};
-						for (const dep of deps) {
-							stash[dep.key] = (prev as any)[dep.key];
-							(newItem as any)[dep.key] = dep.reset;
-						}
-						stashedValuesRef.current[property] = stash;
-					}
+			if (isDimension(property)) {
+				const size = { ...draft, ...updates };
+				const total = spriteTotal(size);
+				if (total > MAX_THING_SPRITES) {
+					toast({
+						variant: 'destructive',
+						title: 'Object too large',
+						description: `This size needs ${total} sprites. The limit is ${MAX_THING_SPRITES}.`
+					});
+					return;
 				}
+				updates.spriteIndex = resizeSpriteIndex(spriteSourceRef.current ?? draft, size);
+			}
 
-				if (SPRITE_INDEX_DIMS.has(property) && Array.isArray(newItem.spriteIndex)) {
-					const total =
-						newItem.width *
-						newItem.height *
-						newItem.layers *
-						newItem.patternX *
-						newItem.patternY *
-						newItem.patternZ *
-						newItem.frames;
-					if (Number.isFinite(total) && total >= 0 && total !== newItem.spriteIndex.length) {
-						const resized = new Array(total).fill(0);
-						const copyLen = Math.min(total, newItem.spriteIndex.length);
-						for (let i = 0; i < copyLen; i++) resized[i] = newItem.spriteIndex[i];
-						newItem.spriteIndex = resized;
-					}
-				}
-
-				const currentFrameGroup = selectedFrameGroupRef.current;
-				if (newItem.frameGroupsData && newItem.frameGroupsData[currentFrameGroup]) {
-					const newGroups = [...newItem.frameGroupsData];
-					newGroups[currentFrameGroup] = {
-						...newGroups[currentFrameGroup],
-						[property]: finalValue
-					};
-					if (SPRITE_INDEX_DIMS.has(property)) {
-						const g = newGroups[currentFrameGroup];
-						const total = g.width * g.height * g.layers * g.patternX * g.patternY * g.patternZ * g.frames;
-						if (Number.isFinite(total) && total >= 0 && total !== g.spriteIndex.length) {
-							const resized = new Array(total).fill(0);
-							const copyLen = Math.min(total, g.spriteIndex.length);
-							for (let i = 0; i < copyLen; i++) resized[i] = g.spriteIndex[i];
-							g.spriteIndex = resized;
-						}
-						newItem.spriteIndex = g.spriteIndex;
-					}
-					newItem.frameGroupsData = newGroups;
-				}
-				return newItem;
-			});
-			setHasChanges(true);
-			if (!override && openedItemId && openedItemCategory) markUnsavedChanges(openedItemId, openedItemCategory, true);
+			const next = { ...current, draft: updateDraft(draft, selectedGroup, updates) };
+			if (property === 'spriteIndex') spriteSourceRef.current = next.draft;
+			changeSession(next);
 		},
-		[draftItem, override, openedItemId, openedItemCategory, markUnsavedChanges]
+		[toast, clientVersion, changeSession]
 	);
 
 	const handleSave = () => {
-		if (!draftItem || !openedItemId || !hasChanges || !openedItemCategory) return;
-
-		const updates: Partial<typeof item> = {};
-		Object.keys(draftItem).forEach((key) => {
-			if (item && (draftItem as any)[key] !== (item as any)[key]) {
-				(updates as any)[key] = (draftItem as any)[key];
-			}
-		});
-
-		updateThing(openedItemId, openedItemCategory, updates);
+		if (!session || !openedItemId || !openedItemCategory || !hasChanges) return;
+		setDraft(openedItemId, openedItemCategory, null);
 		stashedValuesRef.current = {};
-		setHasChanges(false);
-		markUnsavedChanges(openedItemId, openedItemCategory, false);
+		updateThing(openedItemId, openedItemCategory, draftUpdates(session));
 		clearNewItem(openedItemId, openedItemCategory);
 	};
 
 	const handleDiscardChanges = () => {
-		if (!originalItemRef.current || !openedItemId || !openedItemCategory) return;
-
-		const isNew = isNewItem(openedItemId, openedItemCategory);
-		setDraftItem({ ...originalItemRef.current });
-		setHasChanges(isNew);
-		markUnsavedChanges(openedItemId, openedItemCategory, isNew);
-
-		if (originalItemRef.current.category === ThingCategory.OUTFIT) {
-			const initialGroup = originalItemRef.current.frameGroupsData?.length > 1 ? 1 : 0;
-			setSelectedFrameGroup(initialGroup);
-			selectedFrameGroupRef.current = initialGroup;
-		}
+		if (!session) return;
+		const selectedGroup = Math.min(session.selectedGroup, Math.max(0, (session.base.frameGroupsData?.length ?? 0) - 1));
+		const draft = viewGroup(session.base, selectedGroup);
+		stashedValuesRef.current = {};
+		spriteSourceRef.current = draft;
+		changeSession({ ...session, draft, selectedGroup });
 	};
 
-	const hasPropertyChanged = (property: string): boolean => {
-		if (!originalItemRef.current || !draftItem) return false;
-		const original = (originalItemRef.current as any)[property];
-		const current = (draftItem as any)[property];
-
-		if (Array.isArray(original) && Array.isArray(current)) {
-			return JSON.stringify(original) !== JSON.stringify(current);
-		}
-
-		return original !== current;
-	};
-
-	const isDraftDirty = !override && hasChanges && !!draftItem && Object.keys(draftItem).some(hasPropertyChanged);
-
-	React.useEffect(() => {
-		if (override) return;
-		setHasPendingDraft(isDraftDirty);
-		return () => setHasPendingDraft(false);
-	}, [override, isDraftDirty, setHasPendingDraft]);
+	const hasPropertyChanged = (property: string): boolean =>
+		!!original && !!draftItem && !sameState((original as any)[property], (draftItem as any)[property]);
 
 	const handleUndoProperty = (property: string) => {
-		if (!originalItemRef.current || !draftItem) return;
-		if (!override && (!openedItemId || !openedItemCategory)) return;
-
-		const originalValue = (originalItemRef.current as any)[property];
-		setDraftItem((prev) => {
-			if (!prev) return null;
-			const updated = { ...prev, [property]: originalValue };
-
-			const stillHasChanges = Object.keys(updated).some((key) => {
-				if (key === property) return false;
-				const orig = (originalItemRef.current as any)?.[key];
-				const curr = (updated as any)[key];
-
-				if (Array.isArray(orig) && Array.isArray(curr)) {
-					return JSON.stringify(orig) !== JSON.stringify(curr);
-				}
-
-				return orig !== curr;
-			});
-
-			const isNew = !override && openedItemId && openedItemCategory ? isNewItem(openedItemId, openedItemCategory) : false;
-			const effective = stillHasChanges || isNew;
-			setHasChanges(effective);
-			if (!override && openedItemId && openedItemCategory) markUnsavedChanges(openedItemId, openedItemCategory, effective);
-
-			return updated;
-		});
+		if (original) handlePropertyChange(property, (original as any)[property]);
 	};
 
 	const handleClose = () => {
-		if (hasChanges) {
+		if (isDirty) {
 			setShowCloseConfirm(true);
 			return;
 		}
@@ -327,15 +212,12 @@ export const useObjectProperties = (override?: {
 			console.error('Failed to delete item state from localStorage:', e);
 		}
 
+		setDraft(openedItemId, openedItemCategory, null);
 		removeOpenedItem(openedItemId, openedItemCategory);
-
 		setOpenedItemId(null);
-		setDraftItem(null);
-		setHasChanges(false);
 		setShowCloseConfirm(false);
 	};
 
-	const clientVersion = override?.clientVersion ?? data?.version.value ?? 0;
 	const itemCategory = override?.item ? (override.item.category as ThingCategory) : openedItemCategory || selectedCategory;
 	const renderConfig = getCategoryRenderConfig(formatConfig, itemCategory);
 	const isOutfit = itemCategory === ThingCategory.OUTFIT || renderConfig?.layerCompositing === true;
@@ -343,39 +225,42 @@ export const useObjectProperties = (override?: {
 	const isEffect = itemCategory === ThingCategory.EFFECT;
 	const isItem = !isOutfit && !isMissile && !isEffect;
 
-	const supportsFrameGroups = clientVersion >= 1057;
+	const supportsFrameGroups = override ? clientVersion >= 1057 : usesFrameGroups;
+
+	const showTopEffect = clientVersion >= 1021 && (isEffect || (isItem && data?.formatId === 'client-assets'));
 
 	const visibility: Visibility = {
 		isItem,
 		isOutfit,
 		isMissile,
-		showHooks: isItem,
+		showTopEffect,
 		supportsFrameGroups,
 		showMinimap: isItem,
 		showWriting: isItem,
 		showLensHelp: isItem,
 		showInteraction: isItem,
 		showPhysicsGround: isItem,
-		showLayerPosition: isItem,
 		showAnimateAlways: isOutfit,
 		showDisplacementElevation: isItem,
 		showPatternZ: clientVersion >= 755,
 		showDisplacement: isItem || isOutfit,
+		showHooks: isItem && clientVersion >= 740,
+		showLayerPosition: isItem || showTopEffect,
 		showMarket: isItem && clientVersion >= 940,
 		showUsable: isItem && clientVersion >= 1021,
-		showHangable: isItem && clientVersion >= 755,
+		showHangable: isItem && clientVersion >= 740,
 		showDontHide: isItem && clientVersion >= 780,
 		showEquipment: isItem && clientVersion >= 900,
 		showIgnoreLook: isItem && clientVersion >= 780,
 		showWrappable: isItem && clientVersion >= 1021,
-		showTopEffect: isItem && clientVersion >= 1021,
 		showAnimationProperties: clientVersion >= 1050,
 		showTranslucent: isItem && clientVersion >= 860,
 		showGroundBorder: isItem && clientVersion >= 755,
 		showDefaultActions: isItem && clientVersion >= 1021,
 		showNoMoveAnimation: isItem && clientVersion >= 1010,
 		showHasCharges: isItem && clientVersion >= 780 && clientVersion <= 854,
-		showFloorChange: isItem && clientVersion >= 710 && clientVersion <= 854
+		showFloorChange: isItem && clientVersion >= 710 && clientVersion <= 854,
+		showOffsetValues: clientVersion === 0 || clientVersion > FIXED_OFFSET_VERSION
 	};
 
 	const [zoom, setZoom] = React.useState(settings.defaultZoom);
@@ -448,35 +333,12 @@ export const useObjectProperties = (override?: {
 	};
 
 	const handleFrameGroupChange = (index: number) => {
-		setSelectedFrameGroup(index);
-		selectedFrameGroupRef.current = index;
-		if (draftItem && draftItem.frameGroupsData) {
-			const group = draftItem.frameGroupsData[index];
-			if (group) {
-				setDraftItem((prev) => ({
-					...prev!,
-					width: group.width,
-					height: group.height,
-					frames: group.frames,
-					layers: group.layers,
-					patternX: group.patternX,
-					patternY: group.patternY,
-					patternZ: group.patternZ,
-					exactSize: group.exactSize,
-					spriteIndex: group.spriteIndex,
-					isAnimation: group.isAnimation,
-					loopCount: group.loopCount || 0,
-					startFrame: group.startFrame || 0,
-					animationMode: group.animationMode || 0,
-					frameDurations: group.frameDurations || []
-				}));
-				setCurrentFrame(0);
-			}
-		}
+		if (!session?.draft.frameGroupsData?.[index]) return;
+		changeTexture({ ...session, selectedGroup: index, draft: viewGroup(session.draft, index) });
 	};
 
 	const handleCreateFrameGroup = () => {
-		if (!draftItem || !isOutfit) return;
+		if (!session || !draftItem || !isOutfit) return;
 
 		const currentGroups = draftItem.frameGroupsData || [];
 		if (currentGroups.length >= 2) return;
@@ -517,73 +379,19 @@ export const useObjectProperties = (override?: {
 			isAnimation: frames > 1
 		};
 
-		const newGroups = [...currentGroups, newGroup];
-		const newIndex = newGroups.length - 1;
-
-		setDraftItem((prev) => ({
-			...prev!,
-			width: newGroup.width,
-			height: newGroup.height,
-			frames: newGroup.frames,
-			layers: newGroup.layers,
-			frameGroupsData: newGroups,
-			patternX: newGroup.patternX,
-			patternY: newGroup.patternY,
-			patternZ: newGroup.patternZ,
-			exactSize: newGroup.exactSize,
-			spriteIndex: newGroup.spriteIndex,
-			isAnimation: newGroup.isAnimation,
-			loopCount: newGroup.loopCount || 0,
-			startFrame: newGroup.startFrame || 0,
-			animationMode: newGroup.animationMode || 0,
-			frameDurations: newGroup.frameDurations || []
-		}));
-
-		setSelectedFrameGroup(newIndex);
-		selectedFrameGroupRef.current = newIndex;
-		setCurrentFrame(0);
-		setHasChanges(true);
-		if (openedItemId && openedItemCategory) {
-			markUnsavedChanges(openedItemId, openedItemCategory, true);
-		}
+		const frameGroupsData = [...currentGroups, newGroup].sort((a, b) => a.type - b.type);
+		const selectedGroup = frameGroupsData.indexOf(newGroup);
+		changeTexture({ ...session, selectedGroup, draft: viewGroup({ ...draftItem, frameGroupsData }, selectedGroup) });
 	};
 
 	const handleDeleteFrameGroup = () => {
-		if (!draftItem || !isOutfit) return;
+		if (!session || !draftItem || !isOutfit) return;
 
 		const currentGroups = draftItem.frameGroupsData || [];
 		if (currentGroups.length <= 1) return;
 
-		const newGroups = currentGroups.filter((_, idx) => idx !== selectedFrameGroup);
-		const newIndex = Math.min(selectedFrameGroup, newGroups.length - 1);
-		const group = newGroups[newIndex];
-
-		setDraftItem((prev) => ({
-			...prev!,
-			width: group.width,
-			height: group.height,
-			frames: group.frames,
-			layers: group.layers,
-			patternX: group.patternX,
-			patternY: group.patternY,
-			patternZ: group.patternZ,
-			frameGroupsData: newGroups,
-			exactSize: group.exactSize,
-			spriteIndex: group.spriteIndex,
-			isAnimation: group.isAnimation,
-			loopCount: group.loopCount || 0,
-			startFrame: group.startFrame || 0,
-			animationMode: group.animationMode || 0,
-			frameDurations: group.frameDurations || []
-		}));
-
-		setSelectedFrameGroup(newIndex);
-		selectedFrameGroupRef.current = newIndex;
-		setCurrentFrame(0);
-		setHasChanges(true);
-		if (openedItemId && openedItemCategory) {
-			markUnsavedChanges(openedItemId, openedItemCategory, true);
-		}
+		const frameGroupsData = currentGroups.filter((_, index) => index !== selectedFrameGroup);
+		changeTexture({ ...session, selectedGroup: 0, draft: viewGroup({ ...draftItem, frameGroupsData }, 0) });
 	};
 
 	const handleZoomIn = () => {
@@ -606,7 +414,6 @@ export const useObjectProperties = (override?: {
 	};
 
 	const canvasContainerRef = React.useRef<HTMLDivElement>(null);
-	const { toast } = useToast();
 	const [copyFlash, setCopyFlash] = React.useState(false);
 
 	const handleCopySprite = React.useCallback(async () => {
@@ -631,18 +438,7 @@ export const useObjectProperties = (override?: {
 	}, [toast]);
 
 	const handleResetSprites = () => {
-		if (!item || !draftItem) return;
-
-		if (item.category === ThingCategory.OUTFIT && item.frameGroupsData) {
-			const currentGroupIndex = selectedFrameGroupRef.current;
-			const originalGroup = item.frameGroupsData[currentGroupIndex];
-			if (originalGroup) {
-				handlePropertyChange('spriteIndex', [...originalGroup.spriteIndex]);
-				return;
-			}
-		}
-
-		handlePropertyChange('spriteIndex', [...item.spriteIndex]);
+		if (original && draftItem) handlePropertyChange('spriteIndex', resizeSpriteIndex(original, draftItem));
 	};
 
 	const [hoveredSpriteId, setHoveredSpriteId] = React.useState<null | number>(null);
@@ -787,7 +583,7 @@ export const useObjectProperties = (override?: {
 
 	React.useEffect(() => {
 		if (isPlaying && draftItem) {
-			const currentGroup = draftItem.frameGroupsData?.[selectedFrameGroupRef.current];
+			const currentGroup = draftItem.frameGroupsData?.[selectedFrameGroup];
 
 			let durations: number[] = [];
 
@@ -1100,34 +896,11 @@ export const useObjectProperties = (override?: {
 
 	React.useEffect(() => {
 		if (!override?.item) return;
-		let init = { ...override.item };
-		let initialGroup = 0;
-		if (init.category === ThingCategory.OUTFIT && init.frameGroupsData && init.frameGroupsData.length > 0) {
-			initialGroup = init.frameGroupsData.length > 1 ? 1 : 0;
-			const g = init.frameGroupsData[initialGroup];
-			init = {
-				...init,
-				width: g.width,
-				height: g.height,
-				frames: g.frames,
-				layers: g.layers,
-				patternX: g.patternX,
-				patternY: g.patternY,
-				patternZ: g.patternZ,
-				exactSize: g.exactSize,
-				spriteIndex: g.spriteIndex,
-				isAnimation: g.isAnimation,
-				loopCount: g.loopCount || 0,
-				startFrame: g.startFrame || 0,
-				animationMode: g.animationMode || 0,
-				frameDurations: g.frameDurations || []
-			};
-		}
-		setDraftItem(init);
-		originalItemRef.current = { ...init };
-		setSelectedFrameGroup(initialGroup);
-		selectedFrameGroupRef.current = initialGroup;
-		setHasChanges(false);
+		const selectedGroup = initialGroupIndex(override.item);
+		const init = viewGroup(override.item, selectedGroup);
+		stashedValuesRef.current = {};
+		spriteSourceRef.current = init;
+		showSession({ draft: init, selectedGroup, base: override.item });
 
 		const cat = override.item.category;
 		setZoom(2);
@@ -1143,7 +916,7 @@ export const useObjectProperties = (override?: {
 		setShowAllLayers(false);
 		setIsPlaying(init.frames > 1);
 		setOutfitData({ head: 0, body: 0, legs: 0, feet: 0, addons: Array(Math.max(0, init.patternY - 1)).fill(false) });
-	}, [override?.item]);
+	}, [override?.item, showSession]);
 
 	const firstSpriteId = draftItem && draftItem.spriteIndex && draftItem.spriteIndex.length > 0 ? draftItem.spriteIndex[0] : 0;
 

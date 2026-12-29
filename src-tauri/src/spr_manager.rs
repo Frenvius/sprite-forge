@@ -138,8 +138,12 @@ impl SprFileReader {
     }
 }
 
+pub(crate) fn detect_color_prefix(path: &str, extended: bool) -> Result<bool, String> {
+    Ok(SprFileReader::open(path, extended)?.header.skip_colorkey)
+}
+
 fn detect_skip_colorkey(bytes: &[u8], header_size: u64, sprite_count: u32) -> bool {
-    if sprite_count < 2 {
+    if sprite_count == 0 {
         return true;
     }
 
@@ -159,14 +163,18 @@ fn detect_skip_colorkey(bytes: &[u8], header_size: u64, sprite_count: u32) -> bo
         ]) as u64)
         .filter(|&a| a != 0)
         .collect();
+    addrs.push(bytes.len() as u64);
     addrs.sort_unstable();
 
     let mut votes_std = 0i32;
     let mut votes_no = 0i32;
 
-    for pair in addrs.windows(2).take(16) {
+    for pair in addrs.windows(2) {
+        if votes_std + votes_no >= 16 {
+            break;
+        }
         let (a, b) = (pair[0], pair[1]);
-        if b <= a + 5 {
+        if b <= a + 2 {
             continue;
         }
         let ai = a as usize;
@@ -581,7 +589,8 @@ mod tests {
 
     fn open_manager_with_two_sprites(dir: &tempfile::TempDir) -> (SprManager, String) {
         let path = dir.path().join("t.spr").to_string_lossy().to_string();
-        crate::spr_writer::write_spr_file(&path, 7, true, vec![sprite(1, 10), sprite(2, 20)]).unwrap();
+        let format = crate::spr_writer::SprFormat { signature: 7, extended: true, skip_colorkey: true };
+        crate::spr_writer::write_spr_file(&path, format, vec![sprite(1, 10), sprite(2, 20)]).unwrap();
         let mut manager = SprManager::new();
         manager.open_file(path.clone(), true).unwrap();
         (manager, path)

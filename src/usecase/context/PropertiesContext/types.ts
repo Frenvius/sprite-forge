@@ -29,6 +29,7 @@ export interface Visibility {
 	showFloorChange: boolean;
 	showTranslucent: boolean;
 	showInteraction: boolean;
+	showOffsetValues: boolean;
 	showGroundBorder: boolean;
 	showDisplacement: boolean;
 	showPhysicsGround: boolean;

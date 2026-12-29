@@ -166,7 +166,7 @@ const transformCanvas = (src: HTMLCanvasElement, op: 'rotL' | 'rotR' | 'flipH' |
 };
 
 export const useSpriteSlicer = () => {
-	const { data, notifyDataChanged } = useAssetData();
+	const { data, beginEdit, commitEdit } = useAssetData();
 	const { toast } = useToast();
 
 	const initialPrefs = React.useRef(loadPrefs());
@@ -965,6 +965,7 @@ export const useSpriteSlicer = () => {
 		setBusy(true);
 		try {
 			if (data) {
+				const before = beginEdit();
 				const results = await addSpritesBatch(
 					data,
 					kept.map((s) => s.pixels)
@@ -974,7 +975,7 @@ export const useSpriteSlicer = () => {
 					.map((r) => r.spriteId!)
 					.filter((id) => id !== undefined);
 				const failed = results.filter((r) => !r.success);
-				notifyDataChanged(added);
+				commitEdit('Import slices', before, { spriteIds: added });
 				toast({
 					title: `Imported ${added.length} sprite${added.length === 1 ? '' : 's'}`,
 					description:
@@ -990,7 +991,7 @@ export const useSpriteSlicer = () => {
 		} finally {
 			setBusy(false);
 		}
-	}, [data, slices, notifyDataChanged, toast]);
+	}, [data, slices, toast, beginEdit, commitEdit]);
 
 	return {
 		cut,

@@ -3,10 +3,12 @@ use std::io::Cursor;
 
 use lzma_rs::{lzma_compress, lzma_decompress};
 
-use crate::dat_writer::{FrameDuration, FrameGroup, ThingType};
+use crate::dat_writer::{decode_legacy_string, encode_legacy_string, FrameDuration, FrameGroup, ThingType};
 
 const SPRITE_DATA_SIZE: usize = 4096;
 const DEFAULT_SIZE: u8 = 32;
+const MAX_GROUP_SPRITES: usize = 4096;
+const CATEGORY_NAMES: [&str; 4] = ["item", "outfit", "effect", "missile"];
 
 const OBD_VERSION_2: u16 = 200;
 const OBD_VERSION_3: u16 = 300;
@@ -98,13 +100,6 @@ impl<'a> Cur<'a> {
     fn u16le(&mut self) -> Result<u16, String> {
         self.need(2)?;
         let v = u16::from_le_bytes([self.buf[self.pos], self.buf[self.pos + 1]]);
-        self.pos += 2;
-        Ok(v)
-    }
-
-    fn u16be(&mut self) -> Result<u16, String> {
-        self.need(2)?;
-        let v = u16::from_be_bytes([self.buf[self.pos], self.buf[self.pos + 1]]);
         self.pos += 2;
         Ok(v)
     }
@@ -331,6 +326,26 @@ fn group_total_sprites(g: &FrameGroup) -> usize {
         * (g.frames as usize)
 }
 
+fn checked_group_sprites(g: &FrameGroup) -> Result<usize, String> {
+    let total = group_total_sprites(g);
+    if total > MAX_GROUP_SPRITES {
+        return Err(format!("OBD frame group has {} sprites, the limit is {}", total, MAX_GROUP_SPRITES));
+    }
+    Ok(total)
+}
+
+fn read_category_v1(c: &mut Cur) -> Result<String, String> {
+    let length = [c.u8()?, c.u8()?];
+    let start = c.pos;
+    if let Ok(name) = c.take(u16::from_le_bytes(length) as usize) {
+        if CATEGORY_NAMES.iter().any(|known| known.as_bytes() == name) {
+            return Ok(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    c.pos = start;
+    Ok(String::from_utf8_lossy(c.take(u16::from_be_bytes(length) as usize)?).into_owned())
+}
+
 pub fn decode_obd(file_bytes: &[u8]) -> Result<ObdObject, String> {
     let mut decompressed = Vec::new();
     lzma_decompress(&mut Cursor::new(file_bytes), &mut decompressed)
@@ -354,8 +369,7 @@ fn decode_v1(buf: &[u8]) -> Result<ObdObject, String> {
     let mut c = Cur::new(buf);
     let client_version = c.u16le()?;
 
-    let name_len = c.u16be()? as usize;
-    let category = String::from_utf8_lossy(c.take(name_len)?).into_owned();
+    let category = read_category_v1(&mut c)?;
 
     let mut thing = blank_thing(&category);
     read_properties_v1(&mut c, &mut thing, client_version)?;
@@ -395,7 +409,7 @@ fn read_group_v1(c: &mut Cur, sprites: &mut Vec<ObdSprite>) -> Result<FrameGroup
         frame_durations: Some(default_durations(frames)),
     };
 
-    let total = group_total_sprites(&group);
+    let total = checked_group_sprites(&group)?;
     let mut sprite_index = Vec::with_capacity(total);
     for _ in 0..total {
         let sprite_id = c.u32le()?;
@@ -477,7 +491,7 @@ fn decode_v2_v3(buf: &[u8], v3: bool) -> Result<ObdObject, String> {
             frame_durations: Some(durations),
         };
 
-        let total = group_total_sprites(&group);
+        let total = checked_group_sprites(&group)?;
         let mut sprite_index = Vec::with_capacity(total);
         for _ in 0..total {
             let sprite_id = c.u32le()?;
@@ -699,7 +713,7 @@ fn read_properties_obd(c: &mut Cur, thing: &mut ThingType) -> Result<(), String>
                 thing.market_show_as = c.u16le()?;
                 let name_len = c.u16le()? as usize;
                 let name_bytes = c.take(name_len)?;
-                thing.market_name = name_bytes.iter().map(|&b| b as char).collect();
+                thing.market_name = decode_legacy_string(name_bytes);
                 thing.market_restrict_profession = c.u16le()?;
                 thing.market_restrict_level = c.u16le()?;
             }
@@ -835,7 +849,7 @@ fn write_properties_obd(out: &mut Out, thing: &ThingType) {
         out.u16le(thing.market_category);
         out.u16le(thing.market_trade_as);
         out.u16le(thing.market_show_as);
-        let name: Vec<u8> = thing.market_name.chars().map(|ch| ch as u8).collect();
+        let name = encode_legacy_string(&thing.market_name);
         out.u16le(name.len() as u16);
         out.bytes(&name);
         out.u16le(thing.market_restrict_profession);
@@ -899,7 +913,7 @@ fn read_market(c: &mut Cur, thing: &mut ThingType) -> Result<(), String> {
     thing.market_show_as = c.u16le()?;
     let name_len = c.u16le()? as usize;
     let name_bytes = c.take(name_len)?;
-    thing.market_name = name_bytes.iter().map(|&b| b as char).collect();
+    thing.market_name = decode_legacy_string(name_bytes);
     thing.market_restrict_profession = c.u16le()?;
     thing.market_restrict_level = c.u16le()?;
     Ok(())
@@ -1146,5 +1160,79 @@ fn apply_v1_flag(c: &mut Cur, thing: &mut ThingType, set: u8, flag: u8) -> Resul
         Ok(())
     } else {
         Err(format!("Unknown OBD V1 flag 0x{:02X} (set {})", flag, set))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compressed(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        lzma_compress(&mut Cursor::new(bytes), &mut out).unwrap();
+        out
+    }
+
+    fn v1_file(category_length: [u8; 2]) -> Vec<u8> {
+        let mut out = Out::new();
+        out.u16le(860);
+        out.bytes(&category_length);
+        out.bytes(b"effect");
+        out.u8(LAST_FLAG);
+        out.bytes(&[1, 1, 1, 1, 1, 1, 1]);
+        out.u32le(5);
+        out.u32le(0);
+        compressed(&out.buf)
+    }
+
+    #[test]
+    fn v1_category_length_is_accepted_in_both_byte_orders() {
+        for length in [6u16.to_le_bytes(), 6u16.to_be_bytes()] {
+            let object = decode_obd(&v1_file(length)).unwrap();
+            assert_eq!((object.thing.category.as_str(), object.thing.sprite_index.clone()), ("effect", vec![5]));
+        }
+    }
+
+    #[test]
+    fn oversized_groups_are_rejected_in_every_version() {
+        let dimensions = [255u8; 7];
+        let mut v1 = Out::new();
+        v1.u16le(860);
+        v1.u16le(4);
+        v1.bytes(b"item");
+        v1.u8(LAST_FLAG);
+        v1.bytes(&[255, 255, 32, 255, 255, 255, 255, 1]);
+
+        let mut files = vec![v1.buf];
+        for version in [OBD_VERSION_2, OBD_VERSION_3] {
+            let mut out = Out::new();
+            out.u16le(version);
+            out.u16le(1098);
+            out.u8(1);
+            out.u32le(0);
+            out.u8(LAST_FLAG);
+            out.bytes(&dimensions[..2]);
+            out.u8(32);
+            out.bytes(&dimensions[2..6]);
+            out.u8(1);
+            files.push(out.buf);
+        }
+
+        for file in files {
+            let error = decode_obd(&compressed(&file)).err().unwrap();
+            assert!(error.contains("limit is 4096"), "{}", error);
+        }
+    }
+
+    #[test]
+    fn latin1_market_names_round_trip() {
+        let mut thing = blank_thing("item");
+        thing.sprite_index = vec![0];
+        thing.is_market_item = true;
+        thing.market_name = "jalape\u{F1}o".to_string();
+
+        let bytes = encode_obd_v3(1098, &thing, &HashMap::new()).unwrap();
+
+        assert_eq!(decode_obd(&bytes).unwrap().thing.market_name, thing.market_name);
     }
 }

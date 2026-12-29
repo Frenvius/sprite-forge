@@ -10,7 +10,7 @@ use spr_manager::{SprManager, SprManagerState, SprHeader, SpriteData, compress_t
 mod logger;
 
 pub mod dat_writer;
-use dat_writer::{write_dat_from_buffer, read_thing, Reader, ThingType, FrameGroup};
+use dat_writer::{write_dat_from_buffer, read_thing, read_things, Reader, ThingType, FrameGroup};
 
 mod spr_writer;
 use spr_writer::{update_sprites_in_spr, copy_spr_with_modifications, SpriteWrite};
@@ -91,7 +91,12 @@ fn read_file(path: String) -> Result<FileBytes, String> {
 
 #[tauri::command]
 fn read_file_text(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| format!("Failed to read file {}: {}", path, e))
+    file_store::read_text(&path)
+}
+
+#[tauri::command]
+fn write_text_keeping_encoding(path: String, content: String) -> Result<(), String> {
+    file_store::write_text_keeping_encoding(&path, &content)
 }
 
 #[tauri::command]
@@ -1077,6 +1082,30 @@ fn parse_dat_file_bin(
 
     let buffer = encode_dat_to_binary(signature, &items, &outfits, &effects, &missiles);
     Ok(Response::new(buffer))
+}
+
+#[tauri::command]
+fn update_dat_things_bin(request: tauri::ipc::Request, dat_state: tauri::State<DatManagerState>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("update_dat_things_bin expects a raw binary payload".to_string());
+    };
+    let mut payload = Reader::new(bytes);
+    let path = payload.string()?;
+    let changed = [
+        read_things(&mut payload, "item")?,
+        read_things(&mut payload, "outfit")?,
+        read_things(&mut payload, "effect")?,
+        read_things(&mut payload, "missile")?,
+    ];
+    let mut removed: [Vec<u32>; 4] = Default::default();
+    for ids in &mut removed {
+        for _ in 0..payload.u32()? {
+            ids.push(payload.u32()?);
+        }
+    }
+
+    dat_state.lock().map_err(|e| format!("Lock error: {}", e))?.update_things(&path, changed, removed);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2212,10 +2241,33 @@ fn remap_pool(
 	id
 }
 
+type SfpImport = (ImportSrc, Vec<ImportRecord>, bool);
+
+fn parse_sfp_import(path: &str) -> Result<SfpImport, String> {
+	let bytes = std::fs::read(path).map_err(|e| format!("Failed to read {}: {}", path, e))?;
+	let data = pack::read_pack(&bytes)?;
+	let transparent = data.flags & pack::FLAG_TRANSPARENCY != 0;
+	let recs = data.entries.iter().enumerate().map(|(i, e)| import_record_sfp(i as u32, e, &data.pool, transparent)).collect();
+	Ok((ImportSrc::Sfp(Box::new(data)), recs, transparent))
+}
+
+fn parse_obd_chunk(chunk: &[String], first_locator: usize) -> (Vec<ImportRecord>, Vec<String>) {
+	let mut recs = Vec::with_capacity(chunk.len());
+	let mut failures = Vec::new();
+	for (k, path) in chunk.iter().enumerate() {
+		let parsed = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| obd::decode_obd(&bytes));
+		match parsed {
+			Ok(obj) => recs.push(import_record_obd((first_locator + k) as u32, &obj)),
+			Err(e) => failures.push(format!("Failed to import {}: {}", path, e)),
+		}
+	}
+	(recs, failures)
+}
+
 #[tauri::command]
-fn import_open_obd(
+async fn import_open_obd(
 	app: tauri::AppHandle,
-	store: tauri::State<ImportStoreState>,
+	store: tauri::State<'_, ImportStoreState>,
 	paths: Vec<String>,
 	recursive: bool,
 ) -> Result<usize, String> {
@@ -2227,19 +2279,14 @@ fn import_open_obd(
 	let job = store.lock().unwrap().begin(total, ImportSrc::Obd(files.clone()), false);
 	let store_arc = store.inner().clone();
 
-	std::thread::spawn(move || {
-		files.par_chunks(512).enumerate().for_each(|(ci, chunk)| {
+	tauri::async_runtime::spawn_blocking(move || {
+		let failures: Vec<String> = files.par_chunks(512).enumerate().flat_map(|(ci, chunk)| {
 			if store_arc.lock().unwrap().job != job {
-				return;
+				return Vec::new();
 			}
-			let mut recs = Vec::with_capacity(chunk.len());
-			for (k, path) in chunk.iter().enumerate() {
-				let locator = (ci * 512 + k) as u32;
-				if let Ok(bytes) = std::fs::read(path) {
-					if let Ok(obj) = obd::decode_obd(&bytes) {
-						recs.push(import_record_obd(locator, &obj));
-					}
-				}
+			let (recs, failures) = parse_obd_chunk(chunk, ci * 512);
+			for failure in &failures {
+				logger::log("ERROR", failure);
 			}
 			let (done, total, elapsed, alive) = {
 				let mut s = store_arc.lock().unwrap();
@@ -2249,11 +2296,18 @@ fn import_open_obd(
 			if alive {
 				let _ = app.emit("import_progress", ImportProgress { job, done, total, elapsed_ms: elapsed });
 			}
-		});
+			failures
+		}).collect();
 
 		let payload = {
 			let mut s = store_arc.lock().unwrap();
 			if s.job == job {
+				if s.records.is_empty() {
+					if let Some(first) = failures.into_iter().next() {
+						s.finish(job);
+						return Err(first);
+					}
+				}
 				s.records.sort_by_key(|r| r.locator);
 				s.finish(job);
 				Some(ImportDone {
@@ -2270,55 +2324,44 @@ fn import_open_obd(
 		if let Some(p) = payload {
 			let _ = app.emit("import_done", p);
 		}
-	});
-
-	Ok(total)
+		Ok(total)
+	})
+	.await
+	.map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]
-fn import_open_sfp(app: tauri::AppHandle, store: tauri::State<ImportStoreState>, path: String) -> Result<(), String> {
+async fn import_open_sfp(app: tauri::AppHandle, store: tauri::State<'_, ImportStoreState>, path: String) -> Result<(), String> {
 	use tauri::Emitter;
 
 	let job = store.lock().unwrap().begin_parsing();
-	let store_arc = store.inner().clone();
+	let parsed = tauri::async_runtime::spawn_blocking(move || parse_sfp_import(&path))
+		.await
+		.map_err(|e| format!("Task join error: {}", e))?;
 
-	std::thread::spawn(move || {
-		let parsed = (|| -> Result<(ImportSrc, Vec<ImportRecord>, bool), String> {
-			let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-			let data = pack::read_pack(&bytes)?;
-			let transparent = data.flags & pack::FLAG_TRANSPARENCY != 0;
-			let mut recs = Vec::with_capacity(data.entries.len());
-			for (i, e) in data.entries.iter().enumerate() {
-				recs.push(import_record_sfp(i as u32, e, &data.pool, transparent));
-			}
-			Ok((ImportSrc::Sfp(Box::new(data)), recs, transparent))
-		})();
-
-		if let Ok((src, recs, transparent)) = parsed {
-			let payload = {
-				let mut s = store_arc.lock().unwrap();
-				if s.install(job, recs, src, transparent) {
-					Some(ImportDone {
-						job,
-						done: s.done,
-						total: s.total,
-						duplicates: s.duplicate_count(),
-						elapsed_ms: s.elapsed_ms(),
-					})
-				} else {
-					None
-				}
-			};
-			if let Some(p) = payload {
-				let _ = app.emit("import_done", p);
-			}
-		} else {
-			let mut s = store_arc.lock().unwrap();
-			if s.job == job {
+	let payload = {
+		let mut s = store.lock().unwrap();
+		if s.job != job {
+			return Ok(());
+		}
+		match parsed {
+			Ok((src, recs, transparent)) => s.install(job, recs, src, transparent).then(|| ImportDone {
+				job,
+				done: s.done,
+				total: s.total,
+				duplicates: s.duplicate_count(),
+				elapsed_ms: s.elapsed_ms(),
+			}),
+			Err(e) => {
 				s.finish(job);
+				logger::log("ERROR", &e);
+				return Err(e);
 			}
 		}
-	});
+	};
+	if let Some(p) = payload {
+		let _ = app.emit("import_done", p);
+	}
 
 	Ok(())
 }
@@ -2718,6 +2761,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_file,
             read_file_text,
+            write_text_keeping_encoding,
             write_file_text,
             read_file_header,
             open_spr_file,
@@ -2771,6 +2815,7 @@ pub fn run() {
             update_spr_sprites_bin,
             copy_spr_file_with_mods,
             parse_dat_file_bin,
+            update_dat_things_bin,
             client_assets::prepare_client_assets,
             client_assets::parse_appearances_bin,
             client_assets::classic_export::export_classic_spr,
@@ -2869,4 +2914,26 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_parse_errors_are_reported_and_good_files_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.obd").to_string_lossy().to_string();
+        let bad = dir.path().join("bad.obd").to_string_lossy().to_string();
+        let mut thing = dat_reader::empty_thing(1, "item");
+        thing.sprite_index = vec![0];
+        fs::write(&good, obd::encode_obd_v3(1098, &thing, &std::collections::HashMap::new()).unwrap()).unwrap();
+        fs::write(&bad, b"not an object").unwrap();
+
+        let (recs, failures) = parse_obd_chunk(&[bad.clone(), good], 0);
+
+        assert_eq!((recs.len(), recs[0].locator, failures.len()), (1, 1, 1));
+        assert!(failures[0].contains("bad.obd"));
+        assert!(parse_sfp_import(&bad).err().unwrap().contains("Not a valid"));
+    }
 }

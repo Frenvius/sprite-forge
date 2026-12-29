@@ -186,7 +186,6 @@ function SchemaGrid({
 }
 
 function isFieldVisible(field: SectionField, visibility: Record<string, boolean>): boolean {
-	if (field.type === 'grid') return true;
 	if (!field.show) return true;
 	return !!visibility[field.show];
 }

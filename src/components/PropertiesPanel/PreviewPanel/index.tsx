@@ -393,7 +393,6 @@ export const PreviewPanel = ({ preview }: PreviewPanelProps) => {
 							panX={panX}
 							panY={panY}
 							scale={zoom}
-							allowFileDrop
 							thing={draftItem}
 							patternX={patternX}
 							patternY={patternY}
@@ -408,6 +407,7 @@ export const PreviewPanel = ({ preview }: PreviewPanelProps) => {
 							sceneHeight={sceneSize.height}
 							onSpriteDrop={handleSpriteDrop}
 							onSpriteHover={handleSpriteHover}
+							allowFileDrop={!getSpriteOverride}
 							sceneScrollOffset={sceneScrollOffset}
 							getSpriteOverride={getSpriteOverride}
 							onSpriteDoubleClick={handleSpriteDoubleClick}

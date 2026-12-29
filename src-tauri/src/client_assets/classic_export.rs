@@ -7,7 +7,7 @@ use tauri::ipc::{InvokeBody, Request, Response};
 use crate::dat_writer::Reader;
 use crate::optimizer::{plan_optimization, PixelHash};
 use crate::spr_manager::{compress_to_rle, decompress_to_rgba, SprFileReader, SprManagerState};
-use crate::spr_writer::{write_spr_file, SpriteWrite};
+use crate::spr_writer::{write_spr_file, SprFormat, SpriteWrite};
 
 const OPAQUE_THRESHOLD: u8 = 128;
 const MAX_COMPACT_SPRITES: usize = 0xFFFE;
@@ -113,10 +113,11 @@ pub fn export_classic_spr(request: Request<'_>, spr_state: tauri::State<SprManag
         ));
     }
     let remap = encode_remap(&converted.remap);
+    let format = SprFormat { signature, extended: dest_extended, skip_colorkey: source.get_header().skip_colorkey };
     spr_state
         .lock()
         .map_err(|e| format!("Lock error: {}", e))?
-        .rewrite_file(&dest_path, || write_spr_file(&dest_path, signature, dest_extended, converted.sprites))?;
+        .rewrite_file(&dest_path, || write_spr_file(&dest_path, format, converted.sprites))?;
     Ok(Response::new(remap))
 }
 
@@ -141,7 +142,7 @@ mod tests {
             rgba_sprite(4, [5, 5, 5, 20]),
             rgba_sprite(5, [6, 6, 6, 255]),
         ];
-        write_spr_file(&path, 0, true, source_sprites).unwrap();
+        write_spr_file(&path, SprFormat { signature: 0, extended: true, skip_colorkey: true }, source_sprites).unwrap();
 
         let source = SprFileReader::open(&path, true).unwrap();
         let added = [rgba_sprite(5, [7, 7, 7, 255]), rgba_sprite(6, [4, 4, 4, 255])];

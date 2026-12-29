@@ -2,9 +2,10 @@ import type { Sprite, AssetData, ThingType, FrameDuration } from './types';
 
 import { invoke } from '@tauri-apps/api/core';
 
+import { log } from '~/lib/log';
 import { writeOtfiFile } from './loader';
 import { createCommit, readOnDiskSprites } from '../../versionControl';
-import { ThingCategory, getCategoryStartId, TIBIA_FORMAT_CONFIG } from './types';
+import { ThingCategory, getCategoryMap, getCategoryStartId, resolveBaseCategory, TIBIA_FORMAT_CONFIG } from './types';
 
 export class ByteWriter {
 	private buf: Uint8Array;
@@ -265,6 +266,11 @@ export function collectModifiedSprites(
 	return modifiedSprites;
 }
 
+const fitSprites = (spriteIndex: number[], total: number): number[] => [
+	...spriteIndex.slice(0, total),
+	...new Array<number>(Math.max(0, total - spriteIndex.length)).fill(0)
+];
+
 function fixSpriteIndex(thing: ThingType): void {
 	const total = thing.width * thing.height * thing.patternX * thing.patternY * thing.patternZ * thing.frames * thing.layers;
 
@@ -279,9 +285,9 @@ function fixSpriteIndex(thing: ThingType): void {
 
 			if (group.spriteIndex.length !== groupTotal) {
 				console.warn(
-					`Fixing frame group sprite index for ${thing.category} ${thing.id}: expected ${groupTotal} sprites but has ${group.spriteIndex.length}. Filling with empty sprites.`
+					`Fixing frame group sprite index for ${thing.category} ${thing.id}: expected ${groupTotal} sprites but has ${group.spriteIndex.length}. Adjusting its length.`
 				);
-				group.spriteIndex = new Array(groupTotal).fill(0);
+				group.spriteIndex = fitSprites(group.spriteIndex, groupTotal);
 			}
 		}
 	}
@@ -292,10 +298,10 @@ function fixSpriteIndex(thing: ThingType): void {
 
 	if (thing.spriteIndex.length !== total) {
 		console.warn(
-			`Fixing sprite index for ${thing.category} ${thing.id}: expected ${total} sprites but has ${thing.spriteIndex.length}. Filling with empty sprites.`
+			`Fixing sprite index for ${thing.category} ${thing.id}: expected ${total} sprites but has ${thing.spriteIndex.length}. Adjusting its length.`
 		);
 
-		thing.spriteIndex = new Array(total).fill(0);
+		thing.spriteIndex = fitSprites(thing.spriteIndex, total);
 	}
 }
 
@@ -406,6 +412,32 @@ export async function compileDatFile(path: string, data: AssetData): Promise<voi
 	await invoke('write_dat_bin', w.finish());
 }
 
+export async function sendThingChanges(
+	data: AssetData,
+	refs: Array<{ id: number; category: string | ThingCategory }>
+): Promise<void> {
+	if (!data.datPath) return;
+	const categories = [ThingCategory.ITEM, ThingCategory.OUTFIT, ThingCategory.EFFECT, ThingCategory.MISSILE];
+	const idsByCategory = categories.map((category) =>
+		refs.filter((ref) => resolveBaseCategory(ref.category) === category).map(({ id }) => id)
+	);
+	if (idsByCategory.every((ids) => ids.length === 0)) return;
+
+	const w = new ByteWriter(1 << 16);
+	w.str(data.datPath);
+	categories.forEach((category, index) => {
+		const map = getCategoryMap(data, category);
+		const present = idsByCategory[index].filter((id) => map.has(id));
+		w.u32(present.length);
+		for (const id of present) encodeThing(w, map.get(id)!);
+	});
+	categories.forEach((category, index) => {
+		const map = getCategoryMap(data, category);
+		w.u32Array(idsByCategory[index].filter((id) => !map.has(id)));
+	});
+	await invoke('update_dat_things_bin', w.finish());
+}
+
 export function writeSpriteModifications(w: ByteWriter, data: AssetData, ids: ReadonlySet<number>): void {
 	w.u32(ids.size);
 	for (const id of ids) {
@@ -424,7 +456,7 @@ export async function compileSprFile(path: string, data: AssetData, modifiedSpri
 	w.bool(data.extended);
 	w.u32(data.version.sprSignature);
 	w.u32(data.spritesCount);
-	w.str(data.sprPath ?? '');
+	w.str(data.isNew ? '' : (data.sprPath ?? ''));
 	w.str(path);
 
 	writeSpriteModifications(w, data, new Set(modifiedSprites.keys()));
@@ -503,24 +535,29 @@ export async function compileFiles(args: CompileFilesArgs): Promise<void> {
 		const modifiedSpritesFromItems = collectModifiedSprites(data, modifiedItems);
 		const modifiedSprites = new Map([...modifiedSpritesFromItems, ...directlyModifiedSprites]);
 
-		const datChanged = modifiedItems.size > 0 || !!forceDatWrite;
-		const sprChanged = modifiedSprites.size > 0;
+		const datChanged = modifiedItems.size > 0 || !!forceDatWrite || !!data.isNew;
+		const sprChanged = modifiedSprites.size > 0 || !!data.isNew;
 
 		const datBackup = datChanged ? invoke('backup_file', { path: datPath }) : Promise.resolve();
 		const sprBackup = sprChanged ? invoke('backup_file', { path: sprPath }) : Promise.resolve();
 
 		if (onProgress) onProgress('Capturing previous sprite state...', 1, 5);
-		const beforeSprites = await captureBeforeSprites(data, sprPath, modifiedSprites);
+		const beforeSprites = data.isNew
+			? new Map(Array.from(modifiedSprites.keys(), (id): [number, SpriteState] => [id, null]))
+			: await captureBeforeSprites(data, sprPath, modifiedSprites);
 
 		if (onProgress) onProgress('Updating SPR file...', 2, 5);
 		await Promise.all([datBackup, sprBackup]);
-		if (sprChanged) await updateSpritesInSpr(sprPath, data, modifiedSprites, data.spritesCount);
+		if (data.isNew) await compileSprFile(sprPath, data, data.sprites);
+		else if (sprChanged) await updateSpritesInSpr(sprPath, data, modifiedSprites, data.spritesCount);
 
 		if (onProgress) onProgress('Writing DAT file...', 3, 5);
 		if (datChanged) {
 			await compileDatFile(datPath, data);
 			await writeOtfiFile(datPath, data);
 		}
+
+		data.isNew = false;
 
 		if (onProgress) onProgress('Creating version control commit...', 4, 5);
 		await recordVersion({ data, datPath, beforeSprites, modifiedItems, originalItems, modifiedSprites });
@@ -552,11 +589,13 @@ export async function recordVersion(args: RecordVersionArgs): Promise<void> {
 			])
 		);
 		const sprites = new Map(
-			Array.from(modifiedSprites, ([id, sprite]): [number, { after: SpriteState; before: SpriteState }] => {
-				const isEmpty = !data.sprites.has(id) || sprite.isEmpty;
-				const { transparent, compressedPixels = new Uint8Array(0) } = sprite;
-				return [id, { before: beforeSprites.get(id) ?? null, after: isEmpty ? null : { transparent, compressedPixels } }];
-			})
+			Array.from(modifiedSprites)
+				.filter(([id]) => beforeSprites.has(id))
+				.map(([id, sprite]): [number, { after: SpriteState; before: SpriteState }] => {
+					const isEmpty = !data.sprites.has(id) || sprite.isEmpty;
+					const { transparent, compressedPixels = new Uint8Array(0) } = sprite;
+					return [id, { before: beforeSprites.get(id) ?? null, after: isEmpty ? null : { transparent, compressedPixels } }];
+				})
 		);
 		await createCommit({
 			items,
@@ -577,11 +616,8 @@ export async function captureBeforeSprites(
 	const result = new Map<number, SpriteState>();
 	if (modifiedSprites.size === 0) return result;
 
-	const ids = Array.from(modifiedSprites.keys()).filter((id) => id > 0 && id <= data.spritesCount);
-	if (ids.length === 0) {
-		for (const id of modifiedSprites.keys()) result.set(id, null);
-		return result;
-	}
+	const ids = Array.from(modifiedSprites.keys()).filter((id) => id > 0);
+	if (ids.length === 0) return result;
 
 	try {
 		const onDisk = await readOnDiskSprites(sprPath, ids, data.extended);
@@ -594,8 +630,7 @@ export async function captureBeforeSprites(
 			}
 		}
 	} catch (e) {
-		console.error('Failed to read pre-compile sprite state, before-state will be empty:', e);
-		for (const id of modifiedSprites.keys()) result.set(id, null);
+		log.error('Failed to read the sprites being replaced, they are left out of the version history', e);
 	}
 
 	return result;
